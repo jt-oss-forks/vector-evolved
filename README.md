@@ -10,6 +10,8 @@
 [![Linux](https://img.shields.io/badge/LINUX-0a7f66?style=for-the-badge&logo=linux&logoColor=white)](#start)
 [![Steam Deck](https://img.shields.io/badge/STEAM%20DECK-4a7d1a?style=for-the-badge&logo=steamdeck&logoColor=white)](#start)
 
+<a href="https://recomplauncher.com/game/geometry-wars-retro-evolved-2-online"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 [Download](https://github.com/rauwman/vector-evolved/releases/latest) · [Leaderboard](https://gw2.rauwman.org) · [Report a problem](https://github.com/rauwman/vector-evolved/issues)
 
 ![Main menu of the game](docs/images/main-menu.webp)
