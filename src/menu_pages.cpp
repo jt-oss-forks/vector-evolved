@@ -153,7 +153,7 @@ void GameMenu::Home() {
     ui_.Space(4);
     Rows(true, 5, false);
   } else if (place_ == Place::kGame) {
-    ui_.Paragraph("Sign in to see the leaderboard.");
+    AskSignIn();
   }
   const auto* friends = account_.Friends();
   const size_t requests = account_.SignedIn() && friends ? friends->incoming.size() : 0;
@@ -174,11 +174,17 @@ void GameMenu::Home() {
 void GameMenu::Online() {
   if (std::exchange(was_signed_in_, account_.SignedIn()) != account_.SignedIn()) focus_page_button_ = true;
   if (!account_.SignedIn()) {
-    if (place_ == Place::kGame) return ui_.Paragraph("Not signed in. You can sign in from the launcher, before the game starts.");
+    if (place_ == Place::kGame) return AskSignIn();
     return SignedOut();
   }
   if (ui_.Tabs("account", {"Friends", "Account"}, online_tab_)) account_.Say({});
   online_tab_ == 0 ? Friends() : Account();
+}
+
+// In the game: another account has other saves, so signing in needs the launcher.
+void GameMenu::AskSignIn() {
+  if (!ui_.ActionRow("Play for the leaderboard", "Create a name or sign in.", "Sign in")) return;
+  Ask("Signing in ends this game and opens the launcher.", "Open launcher", host_.to_launcher);
 }
 
 void GameMenu::SignedOut() {

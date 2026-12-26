@@ -121,6 +121,7 @@ class GameMenu final : public rex::ui::DialogBase {
   void Ask(std::string text, std::vector<Answer> answers);
   void Ask(std::string text, std::string button, std::function<void()> action);
   void AskQuit();
+  void AskSignIn();
   void Switch(int step);
   void Monitor();
   void Resolution();
