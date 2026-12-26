@@ -298,6 +298,21 @@ bool IsSupportedGame(const std::string& xex) {
 
 fs::path GameCodeFile(const GameCodePaths& paths, const std::string& key) { return paths.cache / key / kModuleName; }
 
+// True when no process has the number at the end of a work folder's name, such as build-1234.
+static bool IsAbandoned(const std::string& folder) {
+  const unsigned long process = std::strtoul(folder.c_str() + folder.find('-') + 1, nullptr, 10);
+  if (process == 0) return false;
+#if defined(_WIN32)
+  const HANDLE handle = OpenProcess(SYNCHRONIZE, FALSE, process);
+  if (!handle) return GetLastError() == ERROR_INVALID_PARAMETER;
+  const bool ended = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+  CloseHandle(handle);
+  return ended;
+#else
+  return kill(pid_t(process), 0) != 0 && errno == ESRCH;
+#endif
+}
+
 GameCodeResult BuildGameCode(const GameCodePaths& paths, const std::function<bool(size_t, size_t)>& progress,
                              unsigned jobs) {
   GameCodeResult result;
@@ -314,8 +329,9 @@ GameCodeResult BuildGameCode(const GameCodePaths& paths, const std::function<boo
   // Left behind when the computer or the program went down during a build.
   for (fs::directory_iterator it(paths.cache, ec), end; !ec && it != end; it.increment(ec)) {
     std::error_code ignored;
-    if (it->path().filename().string().starts_with("build-") &&
-        fs::file_time_type::clock::now() - it->last_write_time(ignored) > std::chrono::hours(1)) {
+    const std::string name = it->path().filename().string();
+    if (name.starts_with("build-") &&
+        (IsAbandoned(name) || fs::file_time_type::clock::now() - it->last_write_time(ignored) > std::chrono::hours(1))) {
       fs::remove_all(it->path(), ignored);
     }
   }
