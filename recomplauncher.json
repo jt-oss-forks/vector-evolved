@@ -34,8 +34,10 @@
       "--app.user_root={data}/user_data",
       "--app.cache_root={data}/cache",
       "--app.log_root={data}/logs",
-      "--app.config_file={data}/settings.toml"
-    ]
+      "--app.config_file={data}/settings.toml",
+      "--game.show_launcher=false"
+    ],
+    "opens": "game"
   },
   "prepare": {
     "program": [
