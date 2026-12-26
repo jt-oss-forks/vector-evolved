@@ -197,16 +197,18 @@ class VectorEvolvedApp : public rex::app::TitleApp {
       return 1;
     }
     // Tells the launcher that there is game code; without this file it asks the player to set up again.
-    const auto ready = [&] {
+    const auto ready = [&](const char* text) {
       std::ofstream(paths.cache / "ready") << gw2::GameCodeKey(paths) << '\n';
-      std::puts("progress 1 Ready");
+      std::puts(text);
       return 0;
     };
-    if (gw2::LoadMadeGameCode(paths)) return ready();
+    if (gw2::LoadMadeGameCode(paths)) return ready("progress 1 Already built");
     if (!gw2::IsSupportedGame(paths.xex)) {
       std::puts("wrong-input game This is not the supported version of the game");
       return 1;
     }
+    std::error_code ec;
+    std::filesystem::remove(paths.cache / "ready", ec);  // a run that is cut short must not look finished
     const auto result = gw2::BuildGameCode(paths, [last = size_t(-1)](size_t done, size_t total) mutable {
       if (done == last) return true;
       last = done;
@@ -222,7 +224,7 @@ class VectorEvolvedApp : public rex::app::TitleApp {
       std::fprintf(stderr, "%s\n", error.c_str());
       return 1;
     }
-    return ready();
+    return ready("progress 1 Ready");
   }
 
   rex::Result<void> OnInit() override {

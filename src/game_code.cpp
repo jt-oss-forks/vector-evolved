@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cwchar>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
@@ -167,6 +168,12 @@ int Run(const fs::path& program, const std::vector<std::string>& args, const fs:
   }
   std::wstring command = L"\"" + program.wstring() + L"\"";
   for (const std::string& arg : args) command += L" " + Wide(arg);
+  // Else rexglue also writes a log into the program's folder.
+  std::wstring environment = L"REX_LOG_FILE=false";
+  environment += L'\0';
+  wchar_t* const own = GetEnvironmentStringsW();
+  for (const wchar_t* entry = own; entry && *entry; entry += std::wcslen(entry) + 1) environment.append(entry, std::wcslen(entry) + 1);
+  if (own) FreeEnvironmentStringsW(own);
 
   // Only this log is handed to the child, not whatever another thread or the program has open for inheriting.
   SIZE_T size = 0;
@@ -185,7 +192,7 @@ int Run(const fs::path& program, const std::vector<std::string>& args, const fs:
   PROCESS_INFORMATION process{};
   const BOOL started = CreateProcessW(
       program.c_str(), command.data(), nullptr, nullptr, TRUE,
-      CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+      CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, environment.data(),
       folder.c_str(), &startup.StartupInfo, &process);
   const DWORD start_error = GetLastError();
   DeleteProcThreadAttributeList(startup.lpAttributeList);
@@ -219,7 +226,8 @@ int Run(const fs::path& program, const std::vector<std::string>& args, const fs:
   // rexglue finds the runtime library beside the program.
   std::string libraries = "LD_LIBRARY_PATH=" + program.parent_path().string();
   if (const char* current = std::getenv("LD_LIBRARY_PATH"); current && *current) libraries += std::string(":") + current;
-  std::vector<char*> environment = {libraries.data()};
+  std::string no_log = "REX_LOG_FILE=false";  // else rexglue also writes a log into the program's folder
+  std::vector<char*> environment = {libraries.data(), no_log.data()};
   for (char** entry = environ; *entry; ++entry) {
     if (!std::string_view(*entry).starts_with("LD_LIBRARY_PATH=")) environment.push_back(*entry);
   }
