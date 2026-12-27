@@ -51,6 +51,10 @@ class OnlineAccount {
   void SignOut();
   void Delete();
 
+  // Why the server did not answer the last time it was asked; empty when it did.
+  const std::string& ServerProblem() const { return server_problem_; }
+  bool ServerAsked() const { return server_asked_; }
+
   const LoginInfo* Login() const { return login_loaded_ ? &login_ : nullptr; }
   void SetEmail(const std::string& email, const std::string& password);
   void SetPassword(const std::string& password);
@@ -98,9 +102,11 @@ class OnlineAccount {
   Lane action_, name_, login_lane_, friends_lane_, boards_lane_, player_lane_;
   int visit_ = 0;  // goes up with every sign-in and sign-out; an answer for an earlier one is dropped
 
-  double now_ = 0, login_at_ = -1e9, friends_at_ = -1e9, boards_at_ = -1e9, edited_at_ = 0;
-  std::string typed_, checked_name_;
+  double now_ = 0, login_at_ = -1e9, friends_at_ = -1e9, boards_at_ = -1e9, edited_at_ = 0, checked_at_ = 0;
+  std::string typed_, checked_name_, server_problem_;
+  bool server_asked_ = false;
   NameCheck check_;
+  int failed_checks_ = 0;  // name checks in a row without an answer; each one waits longer before the next
   LoginInfo login_;
   bool login_loaded_ = false, friends_loaded_ = false, boards_failed_ = false;
   FriendsOverview friends_;

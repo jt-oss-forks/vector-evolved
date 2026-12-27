@@ -438,7 +438,7 @@ FetchResult FetchBoards(HttpTransport& transport, const std::string& base_url, c
   result.etag = etag;
   if (response.status == 304) {
     result.kind = FetchKind::kUnchanged;
-  } else if (response.status == 401 || response.status == 403) {
+  } else if (response.status == 401 || (response.status == 403 && !Blocked(response))) {
     result.kind = FetchKind::kRejected;
     result.message = "the server refused the account";
   } else if (response.status != 200) {

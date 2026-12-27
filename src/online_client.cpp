@@ -181,7 +181,22 @@ std::string Detail(const HttpResponse& response) {
   return it == json.end() ? std::string() : it->second;
 }
 
+// The kind of a failure that a call has no meaning of its own for.
+AccountError OtherFailure(const HttpResponse& response) {
+  if (response.status == 0) return AccountError::kUnreachable;
+  if (Blocked(response)) return AccountError::kBlocked;
+  return AccountError::kServer;
+}
+
 }  // namespace
+
+bool Blocked(const HttpResponse& response) {
+  return (response.status == 403 || response.status == 451) && Detail(response).empty();
+}
+
+bool TryLater(const HttpResponse& response) {
+  return response.status == 0 || response.status == 429 || response.status >= 500 || Blocked(response);
+}
 
 std::string NameProblem(std::string_view name) {
   if (name.empty()) return "Enter a name.";
@@ -292,9 +307,18 @@ std::string DescribeError(AccountError error) {
     case AccountError::kRateLimited: return "Too many attempts. Try again later.";
     case AccountError::kBadToken: return "Your account is no longer known to the server.";
     case AccountError::kUnreachable: return "The server could not be reached.";
+    case AccountError::kBlocked: return "The connection to the server was blocked. A VPN or firewall can cause this.";
     case AccountError::kServer: return "The server gave an unexpected answer.";
   }
   return {};
+}
+
+std::string DescribeFailure(AccountError error, const HttpResponse& response) {
+  if (error == AccountError::kUnreachable && !response.error.empty()) {
+    return "The server could not be reached: " + response.error + ".";
+  }
+  if (error == AccountError::kServer && response.status >= 500) return "The server has a problem right now.";
+  return DescribeError(error);
 }
 
 int RetryDelayMs(int attempt, int first_ms, int max_ms) {
@@ -312,7 +336,7 @@ NameCheck CheckName(HttpTransport& transport, const std::string& base_url, std::
   request.url = base_url + "/v1/name-available?name=" + UrlEncode(name);
   const HttpResponse response = transport.Send(request);
   if (response.status == 429) return {NameState::kUnreachable, "Too many checks, wait a moment."};
-  if (response.status != 200) return {NameState::kUnreachable, "The server could not be reached."};
+  if (response.status != 200) return {NameState::kUnreachable, DescribeFailure(OtherFailure(response), response)};
 
   const auto json = ParseFlatJson(response.body);
   const auto available = json.find("available");
@@ -355,17 +379,16 @@ RegisterResult Register(HttpTransport& transport, const std::string& base_url, s
                         xuid != json.end() ? xuid->second : std::string()};
       return result;
     }
-    case 0: result.error = AccountError::kUnreachable; break;
-    case 403: result.error = AccountError::kClosed; break;
+    case 403: result.error = Blocked(response) ? AccountError::kBlocked : AccountError::kClosed; break;
     case 409: result.error = AccountError::kNameTaken; break;
     case 422:
       result.error = AccountError::kInvalidName;
       result.message = Detail(response);
       break;
     case 429: result.error = AccountError::kRateLimited; break;
-    default: result.error = AccountError::kServer; break;
+    default: result.error = OtherFailure(response); break;
   }
-  if (result.message.empty()) result.message = DescribeError(result.error);
+  if (result.message.empty()) result.message = DescribeFailure(result.error, response);
   return result;
 }
 
@@ -394,13 +417,12 @@ RegisterResult Restore(HttpTransport& transport, const std::string& base_url, co
       result.account = {name->second, token, xuid != json.end() ? xuid->second : std::string()};
       return result;
     }
-    case 0: result.error = AccountError::kUnreachable; break;
     case 401: result.error = AccountError::kBadToken; break;
     case 429: result.error = AccountError::kRateLimited; break;
-    default: result.error = AccountError::kServer; break;
+    default: result.error = OtherFailure(response); break;
   }
   result.message = result.error == AccountError::kBadToken ? "The server does not know this account key."
-                                                           : DescribeError(result.error);
+                                                           : DescribeFailure(result.error, response);
   return result;
 }
 
@@ -410,16 +432,15 @@ namespace {
 ActionResult FriendFailure(const HttpResponse& response) {
   ActionResult result;
   switch (response.status) {
-    case 0: result.error = AccountError::kUnreachable; break;
     case 401: result.error = AccountError::kBadToken; break;
     case 429: result.error = AccountError::kRateLimited; break;
     case 404:
     case 409:
     case 422: result.error = AccountError::kRefused; break;
-    default: result.error = AccountError::kServer; break;
+    default: result.error = OtherFailure(response); break;
   }
   if (result.error == AccountError::kRefused) result.message = Detail(response);
-  if (result.message.empty()) result.message = DescribeError(result.error);
+  if (result.message.empty()) result.message = DescribeFailure(result.error, response);
   return result;
 }
 
@@ -452,18 +473,17 @@ namespace {
 ActionResult LoginFailure(const HttpResponse& response) {
   ActionResult result;
   switch (response.status) {
-    case 0: result.error = AccountError::kUnreachable; break;
     case 429: result.error = AccountError::kRateLimited; break;
     case 401: result.error = AccountError::kBadToken; break;
-    case 403:
+    case 403: result.error = Blocked(response) ? AccountError::kBlocked : AccountError::kRefused; break;
     case 409:
     case 422:
     case 502:
     case 503: result.error = AccountError::kRefused; break;
-    default: result.error = AccountError::kServer; break;
+    default: result.error = OtherFailure(response); break;
   }
   if (result.error == AccountError::kRefused) result.message = Detail(response);
-  if (result.message.empty()) result.message = DescribeError(result.error);
+  if (result.message.empty()) result.message = DescribeFailure(result.error, response);
   return result;
 }
 
@@ -663,7 +683,7 @@ UploadResult PostScores(HttpTransport& transport, const std::string& base_url, c
     *message = response.status == 0 ? (response.error.empty() ? "no connection" : response.error)
                                     : "server answered " + std::to_string(response.status);
   }
-  if (response.status == 0 || response.status == 429 || response.status >= 500) return UploadResult::kRetry;
+  if (TryLater(response)) return UploadResult::kRetry;
   return UploadResult::kRejected;  // 401 (unknown token), 422 (the request itself), anything else in 4xx
 }
 
@@ -685,7 +705,7 @@ ReplayUploadResult PutReplay(HttpTransport& transport, const std::string& base_u
     *message = response.status == 0 ? (response.error.empty() ? "no connection" : response.error)
                                     : "server answered " + std::to_string(response.status);
   }
-  if (response.status == 0 || response.status == 429 || response.status >= 500) return ReplayUploadResult::kRetry;
+  if (TryLater(response)) return ReplayUploadResult::kRetry;
   if (response.status == 401) return ReplayUploadResult::kRejected;
   if (response.status == 404 || response.status == 409) return ReplayUploadResult::kSkip;
   // 403 also stands for a suspended account; only the server's sentence tells an old version apart.
@@ -727,7 +747,7 @@ FetchedReplay GetReplay(HttpTransport& transport, const std::string& base_url, c
   out.message = response.status == 0 ? (response.error.empty() ? "no connection" : response.error)
                                      : "server answered " + std::to_string(response.status);
   if (response.status == 401) out.result = ReplayFetch::kRejected;
-  else if (response.status == 0 || response.status == 429 || response.status >= 500) out.result = ReplayFetch::kRetry;
+  else if (TryLater(response)) out.result = ReplayFetch::kRetry;
   else out.result = ReplayFetch::kMissing;
   return out;
 }
@@ -740,7 +760,7 @@ ReportResult ReportReplay(HttpTransport& transport, const std::string& base_url,
   const HttpResponse response = transport.Send(AuthorizedPost(base_url, "/v1/replay/report", token, body));
   if (response.status == 200) return ReportResult::kOk;
   if (response.status == 401) return ReportResult::kRejected;
-  if (response.status == 0 || response.status == 429 || response.status >= 500) return ReportResult::kRetry;
+  if (TryLater(response)) return ReportResult::kRetry;
   return ReportResult::kStale;  // 404, 409 (replaced since), 422 (your own replay, ...)
 }
 

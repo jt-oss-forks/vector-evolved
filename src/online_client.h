@@ -58,6 +58,11 @@ struct HttpResponse {
   std::string etag;  // the answer's ETag header, when it has one
 };
 
+// Something in front of the server refused the connection, such as a firewall. The server itself always says why in "detail".
+bool Blocked(const HttpResponse& response);
+// Worth another try later: no answer, a busy or failing server, or a blocked connection.
+bool TryLater(const HttpResponse& response);
+
 class HttpTransport {
  public:
   virtual ~HttpTransport() = default;
@@ -88,6 +93,7 @@ enum class AccountError {
   kRateLimited,
   kBadToken,
   kUnreachable,
+  kBlocked,  // something in front of the server refused the connection (a firewall or a country rule)
   kServer,
 };
 
@@ -225,6 +231,8 @@ ReportResult ReportReplay(HttpTransport& transport, const std::string& base_url,
 
 // A short, plain sentence for the launcher.
 std::string DescribeError(AccountError error);
+// The same for an answer that failed: says why there was no answer, or that the server has a problem.
+std::string DescribeFailure(AccountError error, const HttpResponse& response);
 
 // Delay before retry number `attempt` (0 is the first retry): doubles from `first_ms` up to `max_ms`.
 int RetryDelayMs(int attempt, int first_ms, int max_ms);

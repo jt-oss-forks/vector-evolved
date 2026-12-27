@@ -53,6 +53,7 @@ std::string DescribeWinHttpError(DWORD code) {
     case ERROR_WINHTTP_TIMEOUT: return "the server did not answer in time";
     case ERROR_WINHTTP_NAME_NOT_RESOLVED: return "the server name could not be resolved";
     case ERROR_WINHTTP_CANNOT_CONNECT: return "could not connect to the server";
+    case ERROR_WINHTTP_INVALID_SERVER_RESPONSE:
     case ERROR_WINHTTP_CONNECTION_ERROR: return "the connection was lost";
     case ERROR_WINHTTP_SECURE_FAILURE: return "the HTTPS certificate was not accepted";
     default: return "WinHTTP error " + std::to_string(code);

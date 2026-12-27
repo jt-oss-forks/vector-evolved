@@ -162,6 +162,7 @@ online::ExtraUpload ProgressUpload(const OnlineParams& params, online::OnlineCli
         if (merged) merged(result.progress);
         break;
       case online::AccountError::kUnreachable:
+      case online::AccountError::kBlocked:
       case online::AccountError::kRateLimited:
       case online::AccountError::kServer:
         return online::UploadResult::kRetry;

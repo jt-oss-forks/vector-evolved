@@ -10,6 +10,7 @@ namespace {
 constexpr double kNamePause = 0.4, kFriendsEvery = 20.0, kBoardsEvery = 30.0, kLoginEvery = 30.0;
 constexpr double kLoginPendingEvery = 5.0;  // while a link in a mail waits to be opened
 constexpr double kNow = -1e9;
+constexpr int kNameRetryMs = 5000, kNameRetryMostMs = 30000;  // after a name check without an answer
 }  // namespace
 
 void OnlineAccount::Lane::Start(std::function<Done(HttpTransport&)> work) {
@@ -42,6 +43,7 @@ void OnlineAccount::Poll(double now) {
     login_at_ = now;
     login_lane_.Start([this, visit, url = url_, key = account_.key](HttpTransport& transport) -> Lane::Done {
       return [this, visit, info = FetchLogin(transport, url, key)] {
+        server_asked_ = true, server_problem_ = info.ok() ? std::string() : info.message;
         if (visit != visit_ || !info.ok()) return;
         if (login_.pending && !info.pending && !info.email.empty()) Say("Your e-mail address is confirmed.");
         login_ = info, login_loaded_ = true;
@@ -87,19 +89,25 @@ OnlineAccount::NameStatus OnlineAccount::CheckedName(const std::string& typed, d
   if (typed != typed_) typed_ = typed, edited_at_ = now;
   if (typed.empty()) return {"Type the name you want."};
   if (std::string problem = NameProblem(typed); !problem.empty()) return {std::move(problem), Kind::kBad};
-  if (checked_name_ == typed) {
+  const bool checked = checked_name_ == typed;
+  const bool again = checked && check_.state == NameState::kUnreachable &&
+                     now - checked_at_ >= RetryDelayMs(failed_checks_ - 1, kNameRetryMs, kNameRetryMostMs) / 1000.0;
+  if ((!checked || again) && !name_.Running() && !Busy() && now - edited_at_ >= kNamePause) {
+    name_.Start([this, url = url_, typed](HttpTransport& transport) -> Lane::Done {
+      return [this, typed, check = CheckName(transport, url, typed)] {
+        check_ = check, checked_name_ = typed, checked_at_ = now_;
+        failed_checks_ = check.state == NameState::kUnreachable ? failed_checks_ + 1 : 0;
+      };
+    });
+  }
+  if (checked) {
     switch (check_.state) {
       case NameState::kAvailable: return {"Free: " + typed + " is yours to take.", Kind::kFree};
       case NameState::kTaken: return {typed + " is already taken.", Kind::kBad};
       case NameState::kInvalid: return {check_.message, Kind::kBad};
       case NameState::kUnreachable:
-        return {check_.message.empty() ? "Could not reach the server." : check_.message, Kind::kBad};
+        return {check_.message + " Trying again...", Kind::kBad};
     }
-  }
-  if (!name_.Running() && !Busy() && now - edited_at_ >= kNamePause) {
-    name_.Start([this, url = url_, typed](HttpTransport& transport) -> Lane::Done {
-      return [this, typed, check = CheckName(transport, url, typed)] { check_ = check, checked_name_ = typed; };
-    });
   }
   return {"Checking..."};
 }

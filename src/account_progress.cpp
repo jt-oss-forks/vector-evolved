@@ -169,6 +169,7 @@ ProgressResult SyncProgress(HttpTransport& transport, const std::string& base_ur
     return result;
   }
   if (response.status == 0) result.error = AccountError::kUnreachable;
+  else if (Blocked(response)) result.error = AccountError::kBlocked;
   else if (response.status == 401) result.error = AccountError::kBadToken;
   else if (response.status == 429) result.error = AccountError::kRateLimited;
   else if (response.status >= 500) result.error = AccountError::kServer;
