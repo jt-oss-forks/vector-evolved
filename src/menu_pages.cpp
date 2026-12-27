@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 #include <thread>
 
 #include <imgui_internal.h>
@@ -28,6 +29,8 @@
 namespace gw2::menu {
 namespace {
 constexpr const char* kPrivacyPage = "https://gw2.rauwman.org/privacy";
+constexpr const char* kNewIssue = "https://github.com/rauwman/vector-evolved/issues/new";
+constexpr const char* kDiscord = "https://discord.gg/Nes7QkP5Sp";  // never expires
 
 // The modes in the order of the game's menu, with the number of each one's leaderboard.
 struct Mode {
@@ -68,6 +71,27 @@ void OpenFolder(const std::filesystem::path& folder) {
   std::error_code ec;
   std::filesystem::create_directories(folder, ec);
   OpenOutside(folder);
+}
+
+// Such as "Windows 11 (26100)" or "SteamOS (gamescope)".
+std::string SystemName() {
+#ifdef _WIN32
+  // GetVersionEx tells programs without a manifest an old version.
+  RTL_OSVERSIONINFOW version{sizeof(version)};
+  using Get = LONG(WINAPI*)(RTL_OSVERSIONINFOW*);
+  const auto get = reinterpret_cast<Get>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")));
+  if (!get || get(&version) != 0) return "Windows";
+  return std::string(version.dwBuildNumber >= 22000 ? "Windows 11" : "Windows 10") + " (" + std::to_string(version.dwBuildNumber) + ")";
+#else
+  std::string name = "Linux";
+  std::ifstream file("/etc/os-release");
+  for (std::string line; std::getline(file, line);) {
+    if (!line.starts_with("PRETTY_NAME=")) continue;
+    name = line.substr(12);
+    std::erase(name, '"');
+  }
+  return name + (std::getenv("GAMESCOPE_WAYLAND_DISPLAY") ? " (gamescope)" : "");
+#endif
 }
 
 template <size_t N>
@@ -449,10 +473,8 @@ void GameMenu::Display() {
   Hdr();
 }
 
-// Only where there is a choice.
-void GameMenu::GraphicsCard() {
-  const size_t api = Later("gpu.driver") == "d3d12" ? 1 : 0;
-  const char* setting = api ? "gpu.d3d12.adapter" : "gpu.vulkan.device";
+// The graphics cards of an API, empty while they are looked up.
+std::vector<std::string>& GameMenu::Cards(size_t api) {
   auto& found = cards_[api];
   auto& looking = looking_for_cards_[api];
   if (found.empty() && !looking.valid()) looking = std::async(std::launch::async, ListGraphicsCards, api == 1);
@@ -460,6 +482,14 @@ void GameMenu::GraphicsCard() {
     found = looking.get();
     if (found.empty()) found = {""};
   }
+  return found;
+}
+
+// Only where there is a choice.
+void GameMenu::GraphicsCard() {
+  const size_t api = Later("gpu.driver") == "d3d12" ? 1 : 0;
+  const char* setting = api ? "gpu.d3d12.adapter" : "gpu.vulkan.device";
+  const auto& found = Cards(api);
   if (found.size() < 2) return;
   std::vector<std::string> names = {"Automatic"};
   names.insert(names.end(), found.begin(), found.end());
@@ -597,6 +627,44 @@ void GameMenu::Steam() {
   if (steam::MustRestart()) Ask("Steam will restart to add the game.", "Add", add); else add();
 }
 
+// What helps to find a problem. No names, keys or folders: the player posts it in public.
+std::string GameMenu::ReportText() {
+  const auto on = [](const char* setting) { return Switched(setting) ? "on" : "off"; };
+  const std::string driver = Later("gpu.driver");
+  std::string text = "What happened:\n(write here)\n\nVector Evolved " GW2_PORT_VERSION ", " + SystemName() + "\nGraphics: ";
+  const auto& cards = Cards(driver == "d3d12" ? 1 : 0);
+  if (cards.empty() || cards[0].empty()) text += "unknown card";
+  for (size_t i = 0; i < cards.size() && !cards[0].empty(); ++i) text += (i ? " / " : "") + cards[i];
+  text += driver == "d3d12" ? ", Direct3D 12" : driver == "vulkan" ? ", Vulkan" : ", API automatic";
+  text += "\nDisplays:";
+  for (const auto& display : host_.ui->GetDisplays()) text += " " + std::to_string(display.width) + "x" + std::to_string(display.height);
+  const int rate = int(Number("game.frame_rate"));
+  text += "\nPicture: " + Setting("game.resolution") + "p, supersampling " + Setting("game.supersampling") + " %, " + Setting("game.aspect_ratio") +
+          ", HDR " + on("gpu.xenos.hdr") + ", V-sync " + on("gpu.vsync") + ", fullscreen " + on("ui.fullscreen") +
+          "\nFrame rate: " + (rate == 0 ? "same as display" : rate == 1000 ? "no limit" : std::to_string(rate)) + "\nControllers:";
+  bool any = false;
+  for (uint32_t i = 0; i < pads::kPlayers; ++i) {
+    if (const auto name = pads::ControllerName(i); !name.empty()) text += (any ? ", " : " ") + std::string(name), any = true;
+  }
+  if (!any) text += " none";
+  text += std::string("\nGame: ") + (game_.failed ? "could not be prepared" : game_.problem.empty() ? "checked and ready" : "not ready");
+  text += std::string("\nOnline: ") + (account_.SignedIn() ? "signed in" : "not signed in") + ", ";
+  text += !account_.HasServer() ? "no server" : !account_.ServerAsked() ? "server not asked yet"
+          : account_.ServerProblem().empty() ? "server answers" : account_.ServerProblem();
+  return text + "\n";
+}
+
+void GameMenu::Report() {
+  Cards(Later("gpu.driver") == "d3d12" ? 1 : 0);  // takes some time, so it is ready when the button is pressed
+  const int pressed = ui_.ActionRow("Report a problem", "Copies your version, system and settings. Nothing is sent.", {"Copy report", "Discord", "GitHub##report"});
+  if (pressed == 0) {
+    ImGui::SetClipboardText(ReportText().c_str());
+    copied_at_ = ImGui::GetTime();
+  } else if (pressed > 0) {
+    OpenOutside(pressed == 1 ? kDiscord : kNewIssue);
+  }
+}
+
 void GameMenu::System() {
   if (ui_.ActionRow("Game", game_.problem.empty() ? "Checked and ready" : game_.problem.c_str(), "Change", !game_.preparing)) host_.change_game();
   bool shown = Switched("game.show_launcher");
@@ -606,15 +674,18 @@ void GameMenu::System() {
   constexpr const char* kDirect = "Off: the game starts right away. Quit game brings the launcher back.";
 #endif
   if (ui_.Switch("Show this launcher", kDirect, shown)) Set("game.show_launcher", shown ? "true" : "false");
+  bool pauses = Switched("game.pause_in_background");
+  if (ui_.Switch("Pause in background", "Switching to another window pauses the round.", pauses)) Set("game.pause_in_background", pauses ? "true" : "false");
   Steam();
   ui_.Divider();
   if (ui_.ActionRow("Saves and settings", nullptr, "Open folder##saves")) OpenFolder(host_.saves);
   if (ui_.ActionRow("Logs", nullptr, "Open folder##logs")) OpenFolder(host_.logs);
+  Report();
   if (ui_.ActionRow("Reset settings", "Your saves and your account stay.", "Reset")) {
     Ask("Reset all settings to their defaults?", "Reset", [this] {
       for (const char* name : {"apu.gain", "apu.mute_unfocused", "ui.fullscreen", "hid.vibration", "gpu.resolution_scale_x",
                                "gpu.resolution_scale_y", "gpu.xenos.native_scale_quarters", "game.resolution", "game.supersampling", "game.frame_rate", "game.player_order", "game.buttons", "ui.monitor", "game.aspect_ratio", "gpu.vsync",
-                               "game.show_launcher", "game.show_frame_rate", "game.glow", "gpu.xenos.swap_post_effect", "gpu.xenos.hdr", "game.hdr_blending",
+                               "game.show_launcher", "game.pause_in_background", "game.show_frame_rate", "game.glow", "gpu.xenos.swap_post_effect", "gpu.xenos.hdr", "game.hdr_blending",
                                "gpu.xenos.hdr_white", "gpu.xenos.hdr_peak", "gpu.xenos.hdr_strength", "gpu.xenos.hdr_saturation"}) {
         if (const auto reset = REX_SETTINGS().Reset(name); !reset) REXLOG_WARN("Menu: {} was not reset: {}", name, reset.error().message);
       }

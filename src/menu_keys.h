@@ -15,8 +15,9 @@ class IUISystem;
 
 namespace gw2::menu_keys {
 
-// Listens until the guard goes, which must be before the UI does.
-[[nodiscard]] rex::ScopeGuard Connect(rex::ui::IUISystem& ui);
+// Listens until the guard goes, which must be before the UI does. `focus`: this window came to the
+// front (true) or another one did, on the UI thread.
+[[nodiscard]] rex::ScopeGuard Connect(rex::ui::IUISystem& ui, void (*focus)(bool here));
 // The game's thread, once per read of the first pad: the buttons (XINPUT_GAMEPAD) the keys stand for. `pad_held`: a
 // button of a real controller is held. Steam's desktop layout types keys along with it, which must do nothing here.
 uint16_t Read(bool round_runs, bool pad_held);

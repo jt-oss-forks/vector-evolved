@@ -60,7 +60,16 @@ using Clock = std::chrono::steady_clock;
 
 class Listener final : public rex::ui::IUIEventListener {
  public:
-  void OnUIEvent(const rex::ui::UIEvent&) override {}
+  // The SDK tells listeners about the focus here, not as an input event.
+  void OnUIEvent(const rex::ui::UIEvent& event) override {
+    if (event.GetType() != rex::ui::UIEvent::Type::kFocus) return;
+    const bool here = ui_->IsFocused();
+    {
+      std::lock_guard lock(mutex_);
+      if (here) focused_ = Clock::now(); else held_ = 0;
+    }
+    focus_(here);
+  }
   void OnInputEvent(InputEvent& event) override {
     std::lock_guard lock(mutex_);
     switch (event.type) {
@@ -88,12 +97,6 @@ class Listener final : public rex::ui::IUIEventListener {
         if (!event.handled) turned_ += event.scroll_y, used_ = true;
         for (; turned_ >= 1.0f; turned_ -= 1.0f) turns_ = std::min(turns_ + 1, kMostTurns);
         for (; turned_ <= -1.0f; turned_ += 1.0f) turns_ = std::max(turns_ - 1, -kMostTurns);
-        break;
-      case InputEvent::Type::kFocusGained:
-        focused_ = Clock::now();
-        break;
-      case InputEvent::Type::kFocusLost:
-        held_ = 0;
         break;
       default:
         break;
@@ -136,6 +139,7 @@ class Listener final : public rex::ui::IUIEventListener {
     return buttons;
   }
   bool Used() const { return used_; }
+  void Watch(rex::ui::IUISystem& ui, void (*focus)(bool)) { ui_ = &ui, focus_ = focus; }
 
  private:
   static constexpr size_t kLeftClick = std::size(kKeys), kRightClick = kLeftClick + 1, kInputs = kRightClick + 1;
@@ -165,6 +169,8 @@ class Listener final : public rex::ui::IUIEventListener {
   float turned_ = 0;
   Clock::time_point focused_{};
   std::atomic<bool> used_{false};
+  rex::ui::IUISystem* ui_ = nullptr;
+  void (*focus_)(bool) = nullptr;
 };
 
 Listener& TheListener() {
@@ -173,7 +179,10 @@ Listener& TheListener() {
 }
 }  // namespace
 
-rex::ScopeGuard Connect(rex::ui::IUISystem& ui) { return ui.AddEventListener(TheListener()); }
+rex::ScopeGuard Connect(rex::ui::IUISystem& ui, void (*focus)(bool here)) {
+  TheListener().Watch(ui, focus);
+  return ui.AddEventListener(TheListener());
+}
 
 uint16_t Read(bool round_runs, bool pad_held) { return TheListener().Read(round_runs, pad_held); }
 bool Used() { return TheListener().Used(); }

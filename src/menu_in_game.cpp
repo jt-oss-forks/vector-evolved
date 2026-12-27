@@ -39,6 +39,7 @@ struct GameSide {
   std::function<void(Icon, const std::string&)> show;
   std::function<void()> to_launcher;
   std::atomic<bool> wanted{false}, open{false}, resume{false};
+  std::atomic<bool> left{false};  // another window came to the front, and no round was paused for it yet
   // Only the game's thread uses these.
   bool sticks = false, holding = false, paused = false;
   int reads = 0, press = 0;
@@ -72,6 +73,8 @@ bool Flip(const char* setting) {
   return on;
 }
 void OpenMenu() { RequestOpen(); }
+// Without the focus the controller does nothing, so a round that goes on would only cost lives.
+void PauseInBackground(bool here) { Side().left = !here && Switched("game.pause_in_background"); }
 void OpenAchievements() { RequestOpen(Icon::kAchievements); }
 void FlipFullscreen() { Flip("ui.fullscreen"); }
 void FlipFrameRate() { ShowFrameRate(*Side().ui, Side().font, Flip("game.show_frame_rate")); }
@@ -87,7 +90,7 @@ rex::ScopeGuard ConnectGame(rex::ui::IUISystem& ui, ImFont* font, std::function<
   // F7 belongs to the SDK's own list of achievements.
   if (const auto set = REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "ui.bind.achievements", ""); !set) REXLOG_WARN("Menu: F7: {}", set.error().message);
   if (const auto added = ui.AddOverlays(keys); !added) REXLOG_WARN("Menu: no key opens it: {}", added.error().message);
-  return menu_keys::Connect(ui);
+  return menu_keys::Connect(ui, PauseInBackground);
 }
 
 void RequestOpen() {
@@ -127,6 +130,7 @@ bool FilterGamePad(uint8_t* base, uint32_t user, uint32_t state, bool connected)
   }
   if (connected) pads::ApplyButtons(base, state);  // everything below looks at the real buttons
   const bool runs = GetU32(base, kFlowState) == kRoundRuns;
+  if (runs && side.left.exchange(false)) RequestOpen();
   const auto replace = [&](uint16_t with) {
     std::memset(base + state + 4, 0, kStateSize - 4);
     PutU16(base, state + 4, with);

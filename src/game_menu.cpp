@@ -352,7 +352,7 @@ bool GameMenu::Draw(ImGuiIO& io) {
   ui_.Text(beside(21, 11), 15, color::kText, in ? Initials(account_.Name()) : "?", true, Ui::Align::kCenter);
   ui_.Text(beside(54, 3), 13.5f, color::kText, in ? account_.Name() : "Not signed in");
   if (in) draw.AddCircleFilled(beside(58, 32), ui_.S(4), color::kOnline);
-  ui_.Text(beside(in ? 69 : 54, 22), in ? 13.5f : 12.5f, color::kDim, in ? "Signed in" : "Scores stay on this PC");
+  ui_.Text(beside(in ? 69 : 54, 22), in ? 13.5f : 12.5f, color::kDim, in ? "Signed in" : "Offline scores");
 
   DrawFooter(arrow);
   if (open_) DrawPage();
@@ -422,6 +422,8 @@ void GameMenu::DrawFooter(int arrow) {
     text = "The game could not be prepared. Try again, or open the log for details.", shade = color::kBad;
   } else if ((page_ == Icon::kOnline || page_ == Icon::kPlayer) && !account_.Said().text.empty()) {
     text = account_.Said().text, shade = account_.Said().good ? color::kText : color::kBad;
+  } else if (page_ == Icon::kSystem && ImGui::GetTime() - copied_at_ < 6) {
+    text = "Report copied. Paste it into your message.", shade = color::kText;
   } else if (restart_ && in_game) {
     text = "Some changes apply after a restart.";
   }

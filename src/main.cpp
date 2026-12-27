@@ -66,6 +66,7 @@ class GameSettings : public rex::SettingOwner {
               rex::kRequiresRestart);
   REX_SETTING(bool, launcher, true, "Shows the launcher before the game starts", rex::kNoSave);
   REX_SETTING(bool, show_launcher, true, "Shows the launcher at each start. Off: the game starts right away");
+  REX_SETTING(bool, pause_in_background, true, "Pauses the round when another window comes to the front");
   REX_SETTING(std::string, online_name, "", "Name of the online account", rex::kRequiresRestart);
   REX_SETTING(std::string, update_url, "https://api.github.com/repositories/1422644262/releases/latest",
               "Where to look for a new version. Empty: nowhere", rex::kNoSave);

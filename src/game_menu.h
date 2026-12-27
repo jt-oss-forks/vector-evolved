@@ -109,6 +109,9 @@ class GameMenu final : public rex::ui::DialogBase {
   void HdrSwitch(const char* hint);
   void Players();
   void Steam();
+  void Report();
+  std::string ReportText();
+  std::vector<std::string>& Cards(size_t api);
   void Buttons();
   void Set(const char* setting, const std::string& value);
   // For settings that only the next start can take, and what they will be then.
@@ -146,7 +149,7 @@ class GameMenu final : public rex::ui::DialogBase {
   int old_flags_ = 0;
   uint32_t buttons_ = 0;
   std::array<bool, 4> pressing_{};  // the controllers that hold a button
-  double changed_at_ = 0, back_at_ = -1;
+  double changed_at_ = 0, back_at_ = -1, copied_at_ = -1e9;
   std::map<std::string, std::string> later_;
   std::array<std::future<std::vector<std::string>>, 2> looking_for_cards_;  // Vulkan, Direct3D
   std::array<std::vector<std::string>, 2> cards_;

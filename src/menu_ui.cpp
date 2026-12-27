@@ -288,8 +288,10 @@ ImVec2 Ui::BeginRow(const char* label, const char* hint, ImVec2 control, ImU32 c
   row_height_ = std::max({S(kRowHeight), title + below + S(12), S(control.y + 10)});
   row_top_ = {column_.x, y_};
   const float top = y_ + (row_height_ - title - below) / 2;
-  const char* end = ImGui::FindRenderedTextEnd(label);
-  Text({column_.x, top}, 15, color, {label, end});
+  const std::string_view name(label, ImGui::FindRenderedTextEnd(label));
+  // A long name or a wide font (DejaVu, where Noto is missing) gets smaller letters and stays off the control.
+  const float size = 15 * std::clamp(wrap / std::max(1.0f, Measure(15, name).x), 0.6f, 1.0f);
+  Text({column_.x, top + (title - S(size) * kLine) / 2}, size, color, name);
   if (below > 0) {
     Draws().AddText(regular_, S(12.5f) * kLine, {column_.x, std::round(top + title)},
                     color == color::kText ? color::kDim : color, hint, nullptr, wrap);
