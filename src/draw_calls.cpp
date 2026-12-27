@@ -1,6 +1,7 @@
-// Tells the graphics driver which drawing calls the game makes. Our renderer (gpu/vulkan_renderer.cpp, inside the Vulkan
-// driver) draws the picture from them, and the game's own functions, which would write packets for the console's graphics
-// chip, do not run. With another driver they do.
+// Tells the graphics driver which drawing calls the game makes. Our renderers (gpu/vulkan_renderer.cpp and
+// gpu/d3d12_renderer.cpp, inside the drivers) draw the picture from them, and the game's own functions, which would write
+// packets for the console's graphics chip, do not run. They do when the driver emulates that chip.
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <iterator>
@@ -26,22 +27,27 @@ constexpr uint32_t kDraw = 0, kDrawIndexed = 1, kBegin = 2, kBeginReturn = 3, kC
 
 using Receiver = bool (*)(uint32_t call, const uint8_t* memory, const uint32_t* arguments);
 
-// Null with another driver. The driver is loaded before the game runs.
-Receiver FindReceiver() {
+// The drivers are loaded before the game runs. Only the one in use draws anything.
+std::array<Receiver, 2> FindReceivers() {
 #if defined(_WIN32)
-  const HMODULE driver = GetModuleHandleW(L"rexgpu-xenos-vulkan.dll");
-  return driver ? reinterpret_cast<Receiver>(reinterpret_cast<void*>(GetProcAddress(driver, "gw2_native_call"))) : nullptr;
+  const auto find = [](const wchar_t* name) {
+    const HMODULE driver = GetModuleHandleW(name);
+    return driver ? reinterpret_cast<Receiver>(reinterpret_cast<void*>(GetProcAddress(driver, "gw2_native_call"))) : nullptr;
+  };
+  return {find(L"rexgpu-xenos-vulkan.dll"), find(L"rexgpu-xenos-d3d12.dll")};
 #else
   void* const driver = dlopen("librexgpu-xenos-vulkan.so", RTLD_NOLOAD | RTLD_LAZY);
-  return driver ? reinterpret_cast<Receiver>(dlsym(driver, "gw2_native_call")) : nullptr;
+  return {driver ? reinterpret_cast<Receiver>(dlsym(driver, "gw2_native_call")) : nullptr, nullptr};
 #endif
 }
 
 bool Tell(uint32_t call, const PPCContext& ctx, const uint8_t* base) {
-  static const Receiver receiver = FindReceiver();
-  if (!receiver) return false;
+  static const std::array<Receiver, 2> receivers = FindReceivers();
   const uint32_t arguments[] = {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32};
-  return receiver(call, base, arguments);
+  for (const Receiver receiver : receivers) {
+    if (receiver && receiver(call, base, arguments)) return true;
+  }
+  return false;
 }
 
 // What is left of BeginVertices: a place for the vertices, and what EndVertices (0x820A08A8) looks for in the device.

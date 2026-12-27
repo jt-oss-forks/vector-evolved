@@ -1,8 +1,26 @@
 diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
-index 73cab1f..c820eaa 100644
+index 73cab1f..1932dbc 100644
 --- a/src/gpu/xenos/d3d12/command_processor.cpp
 +++ b/src/gpu/xenos/d3d12/command_processor.cpp
-@@ -49,6 +49,7 @@ namespace shaders {
+@@ -14,6 +14,9 @@
+ #include <cstdarg>
+ #include <cstring>
+ #include <sstream>
++#include <memory>
++#include <mutex>
++#include <stdexcept>
+ #include <utility>
+ 
+ #include <rex/bit.h>
+@@ -21,6 +24,7 @@
+ #include <rex/assert.h>
+ #include <rex/platform/perf.h>
+ #include "gpu/xenos/d3d12/command_processor.h"
++#include "gpu/xenos/vulkan/d3d12_renderer.h"
+ #include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/xenos_counters.h"
+ #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
+@@ -49,6 +53,7 @@ namespace shaders {
  #include "../shaders/bytecode/d3d12_5_1/fxaa_cs.h"
  #include "../shaders/bytecode/d3d12_5_1/fxaa_extreme_cs.h"
  #include "../shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
@@ -10,7 +28,313 @@ index 73cab1f..c820eaa 100644
  }  // namespace shaders
  
  D3D12CommandProcessor::D3D12CommandProcessor(D3D12XenosGraphicsDriver* graphics_system,
-@@ -1171,7 +1172,7 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -138,7 +143,9 @@ void D3D12CommandProcessor::InvalidateGPUMemory() {
+ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path& cache_root,
+                                                     u32 title_id, bool blocking) {
+   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);
+-  pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
++  if (pipeline_cache_) {
++    pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
++  }
+ }
+ 
+ bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
+@@ -815,6 +822,42 @@ std::string D3D12CommandProcessor::GetWindowTitleText() const {
+   return title.str();
+ }
+ 
++namespace {
++std::mutex g_native_renderer_mutex;  // only taken by the recording thread and while the renderer comes and goes
++gw2::D3D12Renderer* g_native_renderer = nullptr;
++}  // namespace
++
++void D3D12CommandProcessor::SetupNativeRenderer() {
++  const XenosSettings& settings = GetXenosSettings();
++  if (!settings.native_renderer.Get()) {
++    return;
++  }
++  gw2::D3D12RendererDevice device;
++  device.device = GetD3D12Provider().GetDevice();
++  device.queue = GetD3D12Provider().GetDirectQueue();
++  const u32 quarters = static_cast<u32>(settings.native_scale_quarters.Get());
++  device.scale_quarters = quarters ? quarters : 4 * GetGraphicsDriver().GetResolutionScaleX();
++  const u32 scale_quarters = device.scale_quarters;
++  device.hdr = settings.hdr.Get();
++  device.stats = settings.native_stats.Get();
++  device.log = [](bool error, const std::string& text) {
++    if (error) {
++      REXGPU_ERROR("{}", text);
++    } else {
++      REXGPU_WARN("{}", text);
++    }
++  };
++  try {
++    native_renderer_ = std::make_unique<gw2::D3D12Renderer>(std::move(device));
++  } catch (const std::exception& e) {
++    REXGPU_ERROR("native renderer: {}, using the emulated one", e.what());
++    return;
++  }
++  REXGPU_WARN("native renderer on, {}/4 of 1280x720", scale_quarters);
++  std::lock_guard<std::mutex> lock(g_native_renderer_mutex);
++  g_native_renderer = native_renderer_.get();
++}
++
+ bool D3D12CommandProcessor::SetupContext() {
+   if (!CommandProcessor::SetupContext()) {
+     REXGPU_FAIL(false, "Failed to initialize base command processor context");
+@@ -861,38 +904,6 @@ bool D3D12CommandProcessor::SetupContext() {
+   bindless_resources_used_ = GetD3D12Settings().bindless.Get() &&
+                              provider.GetResourceBindingTier() >= D3D12_RESOURCE_BINDING_TIER_2;
+ 
+-  u32 draw_resolution_scale_x, draw_resolution_scale_y;
+-  bool draw_resolution_scale_not_clamped = TextureCache::GetConfigDrawResolutionScale(
+-      GetGraphicsDriver().GetResolutionScaleX(), GetGraphicsDriver().GetResolutionScaleY(),
+-      draw_resolution_scale_x, draw_resolution_scale_y);
+-  if (!D3D12TextureCache::ClampDrawResolutionScaleToMaxSupported(
+-          draw_resolution_scale_x, draw_resolution_scale_y, provider)) {
+-    draw_resolution_scale_not_clamped = false;
+-  }
+-  if (!draw_resolution_scale_not_clamped) {
+-    REXGPU_WARN(
+-        "The requested draw resolution scale is not supported by the device or "
+-        "the emulator, reducing to {}x{}",
+-        draw_resolution_scale_x, draw_resolution_scale_y);
+-  }
+-
+-  shared_memory_ = std::make_unique<D3D12SharedMemory>(*this, physical_memory_, write_watch_);
+-  if (!shared_memory_->Initialize()) {
+-    REXGPU_FAIL(false, "Failed to initialize shared memory");
+-  }
+-
+-  // The render target cache comes first, as the bindless root signature depends on ROV use.
+-  render_target_cache_ = std::make_unique<D3D12RenderTargetCache>(
+-      *register_file_, GetXenosSettings(), physical_memory_, draw_resolution_scale_x,
+-      draw_resolution_scale_y, *this, bindless_resources_used_);
+-  if (!render_target_cache_->Initialize()) {
+-    REXGPU_FAIL(false, "Failed to initialize the render target cache");
+-  }
+-  window_title_state_.store(kWindowTitleStateValid |
+-                                static_cast<u32>(render_target_cache_->GetPath()) |
+-                                (draw_resolution_scale_x << 8) | (draw_resolution_scale_y << 16),
+-                            std::memory_order_release);
+-
+   constant_buffer_pool_ = std::make_unique<gpu::d3d12::D3D12UploadBufferPool>(
+       provider, std::max(gpu::d3d12::D3D12UploadBufferPool::kDefaultPageSize,
+                          sizeof(f32) * 4 * D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT));
+@@ -933,205 +944,13 @@ bool D3D12CommandProcessor::SetupContext() {
+         device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerHeapSize);
+   }
+ 
+-  if (bindless_resources_used_) {
+-    // Dynamic CBV and UAV ranges would overlap the unbounded SRV range, banned on Nvidia Fermi.
+-    D3D12_ROOT_SIGNATURE_DESC root_signature_bindless_desc;
+-    D3D12_ROOT_PARAMETER
+-    root_parameters_bindless[kRootParameterBindlessCount];
+-    root_signature_bindless_desc.NumParameters = kRootParameterBindlessCount;
+-    root_signature_bindless_desc.pParameters = root_parameters_bindless;
+-    root_signature_bindless_desc.NumStaticSamplers = 0;
+-    root_signature_bindless_desc.pStaticSamplers = nullptr;
+-    root_signature_bindless_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessFetchConstants];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kFetchConstants);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-    }
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessFloatConstantsVertex];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kFloatConstants);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+-    }
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessFloatConstantsPixel];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kFloatConstants);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+-    }
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessDescriptorIndicesPixel];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kDescriptorIndices);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+-    }
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessDescriptorIndicesVertex];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kDescriptorIndices);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+-    }
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessSystemConstants];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-    }
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessBoolLoopConstants];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+-      parameter.Descriptor.ShaderRegister =
+-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kBoolLoopConstants);
+-      parameter.Descriptor.RegisterSpace = 0;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-    }
+-    D3D12_DESCRIPTOR_RANGE root_shared_memory_view_ranges[2];
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessSharedMemory];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-      parameter.DescriptorTable.NumDescriptorRanges =
+-          static_cast<u32>(rex::CountOf(root_shared_memory_view_ranges));
+-      parameter.DescriptorTable.pDescriptorRanges = root_shared_memory_view_ranges;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-      {
+-        auto& range = root_shared_memory_view_ranges[0];
+-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+-        range.NumDescriptors = 1;
+-        range.BaseShaderRegister =
+-            static_cast<UINT>(DXBCShaderTranslator::SRVMainRegister::kSharedMemory);
+-        range.RegisterSpace = static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kMain);
+-        range.OffsetInDescriptorsFromTableStart = 0;
+-      }
+-      {
+-        auto& range = root_shared_memory_view_ranges[1];
+-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+-        range.NumDescriptors = 1;
+-        range.BaseShaderRegister =
+-            static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kSharedMemory);
+-        range.RegisterSpace = 0;
+-        range.OffsetInDescriptorsFromTableStart = 1;
+-      }
+-    }
+-    D3D12_DESCRIPTOR_RANGE root_bindless_sampler_range;
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessSamplerHeap];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-      parameter.DescriptorTable.NumDescriptorRanges = 1;
+-      parameter.DescriptorTable.pDescriptorRanges = &root_bindless_sampler_range;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-      root_bindless_sampler_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+-      root_bindless_sampler_range.NumDescriptors = UINT_MAX;
+-      root_bindless_sampler_range.BaseShaderRegister = 0;
+-      root_bindless_sampler_range.RegisterSpace = 0;
+-      root_bindless_sampler_range.OffsetInDescriptorsFromTableStart = 0;
+-    }
+-    D3D12_DESCRIPTOR_RANGE root_bindless_view_ranges[4];
+-    {
+-      auto& parameter = root_parameters_bindless[kRootParameterBindlessViewHeap];
+-      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-      parameter.DescriptorTable.NumDescriptorRanges = 0;
+-      parameter.DescriptorTable.pDescriptorRanges = root_bindless_view_ranges;
+-      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-      if (render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
+-        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
+-                   rex::CountOf(root_bindless_view_ranges));
+-        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
+-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+-        range.NumDescriptors = 1;
+-        range.BaseShaderRegister = static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kEDRAM);
+-        range.RegisterSpace = 0;
+-        range.OffsetInDescriptorsFromTableStart =
+-            static_cast<UINT>(SystemBindlessView::kEDRAMR32UintUAV);
+-      }
+-      // Nvidia Fermi forbids overlapping UAV and SRV ranges, so textures follow static ones.
+-      {
+-        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
+-                   rex::CountOf(root_bindless_view_ranges));
+-        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
+-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+-        range.NumDescriptors = UINT_MAX;
+-        range.BaseShaderRegister = 0;
+-        range.RegisterSpace =
+-            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTextures2DArray);
+-        range.OffsetInDescriptorsFromTableStart =
+-            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
+-      }
+-      {
+-        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
+-                   rex::CountOf(root_bindless_view_ranges));
+-        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
+-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+-        range.NumDescriptors = UINT_MAX;
+-        range.BaseShaderRegister = 0;
+-        range.RegisterSpace =
+-            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTextures3D);
+-        range.OffsetInDescriptorsFromTableStart =
+-            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
+-      }
+-      {
+-        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
+-                   rex::CountOf(root_bindless_view_ranges));
+-        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
+-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+-        range.NumDescriptors = UINT_MAX;
+-        range.BaseShaderRegister = 0;
+-        range.RegisterSpace =
+-            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTexturesCube);
+-        range.OffsetInDescriptorsFromTableStart =
+-            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
+-      }
+-    }
+-    root_signature_bindless_vs_ =
+-        gpu::d3d12::objects::CreateRootSignature(provider, root_signature_bindless_desc);
+-    if (!root_signature_bindless_vs_) {
+-      REXGPU_FAIL(false,
+-                  "Failed to create the global root signature for bindless resources, "
+-                  "the version for use without tessellation");
+-    }
+-    root_parameters_bindless[kRootParameterBindlessFloatConstantsVertex].ShaderVisibility =
+-        D3D12_SHADER_VISIBILITY_DOMAIN;
+-    root_parameters_bindless[kRootParameterBindlessDescriptorIndicesVertex].ShaderVisibility =
+-        D3D12_SHADER_VISIBILITY_DOMAIN;
+-    root_signature_bindless_ds_ =
+-        gpu::d3d12::objects::CreateRootSignature(provider, root_signature_bindless_desc);
+-    if (!root_signature_bindless_ds_) {
+-      REXGPU_FAIL(false,
+-                  "Failed to create the global root signature for bindless resources, "
+-                  "the version for use with tessellation");
+-    }
+-  }
+-
+-  primitive_processor_ = std::make_unique<D3D12PrimitiveProcessor>(
+-      *register_file_, GetXenosSettings(), physical_memory_, write_watch_, *shared_memory_, *this);
+-  if (!primitive_processor_->Initialize()) {
+-    REXGPU_FAIL(false, "Failed to initialize the geometric primitive processor");
+-  }
+-
+-  texture_cache_ = D3D12TextureCache::Create(*register_file_, GetXenosSettings(), *shared_memory_,
+-                                             draw_resolution_scale_x, draw_resolution_scale_y,
+-                                             *this, bindless_resources_used_);
+-  if (!texture_cache_) {
+-    REXGPU_FAIL(false, "Failed to initialize the texture cache");
+-  }
+-
+-  pipeline_cache_ = std::make_unique<PipelineCache>(*this, *register_file_, *render_target_cache_,
+-                                                    bindless_resources_used_);
+-  if (!pipeline_cache_->Initialize()) {
+-    REXGPU_FAIL(false, "Failed to initialize the graphics pipeline cache");
++  // The native renderer draws the game from its D3D calls: the emulator's memory, render target, shader and texture caches
++  // are not created then, and the command stream is only read for fences, interrupts, the gamma ramp and swaps.
++  SetupNativeRenderer();
++  native_only_ = native_renderer_ != nullptr;
++  skip_draw_packets_ = native_only_;
++  if (!native_only_ && !SetupEmulation()) {
++    return false;
+   }
+ 
+   D3D12_HEAP_FLAGS heap_flag_create_not_zeroed = provider.GetHeapFlagCreateNotZeroed();
+@@ -1171,7 +990,7 @@ bool D3D12CommandProcessor::SetupContext() {
      apply_gamma_root_parameter_constants.Constants.ShaderRegister = 0;
      apply_gamma_root_parameter_constants.Constants.RegisterSpace = 0;
      apply_gamma_root_parameter_constants.Constants.Num32BitValues =
@@ -19,7 +343,7 @@ index 73cab1f..c820eaa 100644
      apply_gamma_root_parameter_constants.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
    }
    D3D12_DESCRIPTOR_RANGE apply_gamma_root_descriptor_range_dest;
-@@ -1232,6 +1233,14 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1232,6 +1051,14 @@ bool D3D12CommandProcessor::SetupContext() {
    if (!apply_gamma_root_signature_) {
      REXGPU_FAIL(false, "Failed to create the gamma ramp application root signature");
    }
@@ -34,7 +358,657 @@ index 73cab1f..c820eaa 100644
    *(apply_gamma_table_pipeline_.ReleaseAndGetAddressOf()) =
        gpu::d3d12::objects::CreateComputePipeline(device, shaders::kApplyGammaTableCS,
                                                   sizeof(shaders::kApplyGammaTableCS),
-@@ -1597,6 +1606,7 @@ void D3D12CommandProcessor::ShutdownContext() {
+@@ -1267,186 +1094,442 @@ bool D3D12CommandProcessor::SetupContext() {
+                 "perceptual luma output");
+   }
+ 
+-  D3D12_ROOT_PARAMETER fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kCount)];
+-  {
+-    D3D12_ROOT_PARAMETER& fxaa_root_parameter_constants =
+-        fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kConstants)];
+-    fxaa_root_parameter_constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+-    fxaa_root_parameter_constants.Constants.ShaderRegister = 0;
+-    fxaa_root_parameter_constants.Constants.RegisterSpace = 0;
+-    fxaa_root_parameter_constants.Constants.Num32BitValues = sizeof(FXAAConstants) / sizeof(u32);
+-    fxaa_root_parameter_constants.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  }
+-  D3D12_DESCRIPTOR_RANGE fxaa_root_descriptor_range_dest;
+-  fxaa_root_descriptor_range_dest.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+-  fxaa_root_descriptor_range_dest.NumDescriptors = 1;
+-  fxaa_root_descriptor_range_dest.BaseShaderRegister = 0;
+-  fxaa_root_descriptor_range_dest.RegisterSpace = 0;
+-  fxaa_root_descriptor_range_dest.OffsetInDescriptorsFromTableStart = 0;
+-  {
+-    D3D12_ROOT_PARAMETER& fxaa_root_parameter_dest =
+-        fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kDestination)];
+-    fxaa_root_parameter_dest.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-    fxaa_root_parameter_dest.DescriptorTable.NumDescriptorRanges = 1;
+-    fxaa_root_parameter_dest.DescriptorTable.pDescriptorRanges = &fxaa_root_descriptor_range_dest;
+-    fxaa_root_parameter_dest.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  }
+-  D3D12_DESCRIPTOR_RANGE fxaa_root_descriptor_range_source;
+-  fxaa_root_descriptor_range_source.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+-  fxaa_root_descriptor_range_source.NumDescriptors = 1;
+-  fxaa_root_descriptor_range_source.BaseShaderRegister = 0;
+-  fxaa_root_descriptor_range_source.RegisterSpace = 0;
+-  fxaa_root_descriptor_range_source.OffsetInDescriptorsFromTableStart = 0;
+-  {
+-    D3D12_ROOT_PARAMETER& fxaa_root_parameter_source =
+-        fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kSource)];
+-    fxaa_root_parameter_source.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-    fxaa_root_parameter_source.DescriptorTable.NumDescriptorRanges = 1;
+-    fxaa_root_parameter_source.DescriptorTable.pDescriptorRanges =
+-        &fxaa_root_descriptor_range_source;
+-    fxaa_root_parameter_source.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  }
+-  D3D12_STATIC_SAMPLER_DESC fxaa_root_sampler;
+-  fxaa_root_sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+-  fxaa_root_sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+-  fxaa_root_sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+-  fxaa_root_sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+-  fxaa_root_sampler.MipLODBias = 0.0f;
+-  fxaa_root_sampler.MaxAnisotropy = 1;
+-  fxaa_root_sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+-  fxaa_root_sampler.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+-  fxaa_root_sampler.MinLOD = 0.0f;
+-  fxaa_root_sampler.MaxLOD = 0.0f;
+-  fxaa_root_sampler.ShaderRegister = 0;
+-  fxaa_root_sampler.RegisterSpace = 0;
+-  fxaa_root_sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  D3D12_ROOT_SIGNATURE_DESC fxaa_root_signature_desc;
+-  fxaa_root_signature_desc.NumParameters = static_cast<UINT>(FXAARootParameter::kCount);
+-  fxaa_root_signature_desc.pParameters = fxaa_root_parameters;
+-  fxaa_root_signature_desc.NumStaticSamplers = 1;
+-  fxaa_root_signature_desc.pStaticSamplers = &fxaa_root_sampler;
+-  fxaa_root_signature_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+-  *(fxaa_root_signature_.ReleaseAndGetAddressOf()) =
+-      gpu::d3d12::objects::CreateRootSignature(provider, fxaa_root_signature_desc);
+-  if (!fxaa_root_signature_) {
+-    REXGPU_FAIL(false, "Failed to create the FXAA root signature");
+-  }
+-  *(fxaa_pipeline_.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
+-      device, shaders::kFXAACS, sizeof(shaders::kFXAACS), fxaa_root_signature_.Get());
+-  if (!fxaa_pipeline_) {
+-    REXGPU_FAIL(false, "Failed to create the FXAA compute pipeline");
+-  }
+-  *(fxaa_extreme_pipeline_.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
+-      device, shaders::kFXAAExtremeCS, sizeof(shaders::kFXAAExtremeCS), fxaa_root_signature_.Get());
+-  if (!fxaa_extreme_pipeline_) {
+-    REXGPU_FAIL(false, "Failed to create the extreme quality FXAA compute pipeline");
++  D3D12_ROOT_PARAMETER fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kCount)];
++  {
++    D3D12_ROOT_PARAMETER& fxaa_root_parameter_constants =
++        fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kConstants)];
++    fxaa_root_parameter_constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++    fxaa_root_parameter_constants.Constants.ShaderRegister = 0;
++    fxaa_root_parameter_constants.Constants.RegisterSpace = 0;
++    fxaa_root_parameter_constants.Constants.Num32BitValues = sizeof(FXAAConstants) / sizeof(u32);
++    fxaa_root_parameter_constants.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  }
++  D3D12_DESCRIPTOR_RANGE fxaa_root_descriptor_range_dest;
++  fxaa_root_descriptor_range_dest.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
++  fxaa_root_descriptor_range_dest.NumDescriptors = 1;
++  fxaa_root_descriptor_range_dest.BaseShaderRegister = 0;
++  fxaa_root_descriptor_range_dest.RegisterSpace = 0;
++  fxaa_root_descriptor_range_dest.OffsetInDescriptorsFromTableStart = 0;
++  {
++    D3D12_ROOT_PARAMETER& fxaa_root_parameter_dest =
++        fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kDestination)];
++    fxaa_root_parameter_dest.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++    fxaa_root_parameter_dest.DescriptorTable.NumDescriptorRanges = 1;
++    fxaa_root_parameter_dest.DescriptorTable.pDescriptorRanges = &fxaa_root_descriptor_range_dest;
++    fxaa_root_parameter_dest.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  }
++  D3D12_DESCRIPTOR_RANGE fxaa_root_descriptor_range_source;
++  fxaa_root_descriptor_range_source.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++  fxaa_root_descriptor_range_source.NumDescriptors = 1;
++  fxaa_root_descriptor_range_source.BaseShaderRegister = 0;
++  fxaa_root_descriptor_range_source.RegisterSpace = 0;
++  fxaa_root_descriptor_range_source.OffsetInDescriptorsFromTableStart = 0;
++  {
++    D3D12_ROOT_PARAMETER& fxaa_root_parameter_source =
++        fxaa_root_parameters[static_cast<UINT>(FXAARootParameter::kSource)];
++    fxaa_root_parameter_source.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++    fxaa_root_parameter_source.DescriptorTable.NumDescriptorRanges = 1;
++    fxaa_root_parameter_source.DescriptorTable.pDescriptorRanges =
++        &fxaa_root_descriptor_range_source;
++    fxaa_root_parameter_source.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  }
++  D3D12_STATIC_SAMPLER_DESC fxaa_root_sampler;
++  fxaa_root_sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
++  fxaa_root_sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++  fxaa_root_sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++  fxaa_root_sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++  fxaa_root_sampler.MipLODBias = 0.0f;
++  fxaa_root_sampler.MaxAnisotropy = 1;
++  fxaa_root_sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
++  fxaa_root_sampler.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
++  fxaa_root_sampler.MinLOD = 0.0f;
++  fxaa_root_sampler.MaxLOD = 0.0f;
++  fxaa_root_sampler.ShaderRegister = 0;
++  fxaa_root_sampler.RegisterSpace = 0;
++  fxaa_root_sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  D3D12_ROOT_SIGNATURE_DESC fxaa_root_signature_desc;
++  fxaa_root_signature_desc.NumParameters = static_cast<UINT>(FXAARootParameter::kCount);
++  fxaa_root_signature_desc.pParameters = fxaa_root_parameters;
++  fxaa_root_signature_desc.NumStaticSamplers = 1;
++  fxaa_root_signature_desc.pStaticSamplers = &fxaa_root_sampler;
++  fxaa_root_signature_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
++  *(fxaa_root_signature_.ReleaseAndGetAddressOf()) =
++      gpu::d3d12::objects::CreateRootSignature(provider, fxaa_root_signature_desc);
++  if (!fxaa_root_signature_) {
++    REXGPU_FAIL(false, "Failed to create the FXAA root signature");
++  }
++  *(fxaa_pipeline_.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
++      device, shaders::kFXAACS, sizeof(shaders::kFXAACS), fxaa_root_signature_.Get());
++  if (!fxaa_pipeline_) {
++    REXGPU_FAIL(false, "Failed to create the FXAA compute pipeline");
++  }
++  *(fxaa_extreme_pipeline_.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
++      device, shaders::kFXAAExtremeCS, sizeof(shaders::kFXAAExtremeCS), fxaa_root_signature_.Get());
++  if (!fxaa_extreme_pipeline_) {
++    REXGPU_FAIL(false, "Failed to create the extreme quality FXAA compute pipeline");
++  }
++
++  D3D12_ROOT_PARAMETER
++  resolve_downscale_root_parameters[static_cast<UINT>(ResolveDownscaleRootParameter::kCount)];
++  {
++    D3D12_ROOT_PARAMETER& constants_parameter = resolve_downscale_root_parameters[static_cast<UINT>(
++        ResolveDownscaleRootParameter::kConstants)];
++    constants_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++    constants_parameter.Constants.ShaderRegister = 0;
++    constants_parameter.Constants.RegisterSpace = 0;
++    constants_parameter.Constants.Num32BitValues = sizeof(ResolveDownscaleConstants) / sizeof(u32);
++    constants_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  }
++  D3D12_DESCRIPTOR_RANGE resolve_downscale_source_range;
++  resolve_downscale_source_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++  resolve_downscale_source_range.NumDescriptors = 1;
++  resolve_downscale_source_range.BaseShaderRegister = 0;
++  resolve_downscale_source_range.RegisterSpace = 0;
++  resolve_downscale_source_range.OffsetInDescriptorsFromTableStart = 0;
++  {
++    D3D12_ROOT_PARAMETER& source_parameter = resolve_downscale_root_parameters[static_cast<UINT>(
++        ResolveDownscaleRootParameter::kSource)];
++    source_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++    source_parameter.DescriptorTable.NumDescriptorRanges = 1;
++    source_parameter.DescriptorTable.pDescriptorRanges = &resolve_downscale_source_range;
++    source_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  }
++  D3D12_DESCRIPTOR_RANGE resolve_downscale_destination_range;
++  resolve_downscale_destination_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
++  resolve_downscale_destination_range.NumDescriptors = 1;
++  resolve_downscale_destination_range.BaseShaderRegister = 0;
++  resolve_downscale_destination_range.RegisterSpace = 0;
++  resolve_downscale_destination_range.OffsetInDescriptorsFromTableStart = 0;
++  {
++    D3D12_ROOT_PARAMETER& destination_parameter =
++        resolve_downscale_root_parameters[static_cast<UINT>(
++            ResolveDownscaleRootParameter::kDestination)];
++    destination_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++    destination_parameter.DescriptorTable.NumDescriptorRanges = 1;
++    destination_parameter.DescriptorTable.pDescriptorRanges = &resolve_downscale_destination_range;
++    destination_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++  }
++  D3D12_ROOT_SIGNATURE_DESC resolve_downscale_root_signature_desc;
++  resolve_downscale_root_signature_desc.NumParameters =
++      static_cast<UINT>(ResolveDownscaleRootParameter::kCount);
++  resolve_downscale_root_signature_desc.pParameters = resolve_downscale_root_parameters;
++  resolve_downscale_root_signature_desc.NumStaticSamplers = 0;
++  resolve_downscale_root_signature_desc.pStaticSamplers = nullptr;
++  resolve_downscale_root_signature_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
++  *(resolve_downscale_root_signature_.ReleaseAndGetAddressOf()) =
++      gpu::d3d12::objects::CreateRootSignature(provider, resolve_downscale_root_signature_desc);
++  if (resolve_downscale_root_signature_) {
++    *(resolve_downscale_pipeline_.ReleaseAndGetAddressOf()) =
++        gpu::d3d12::objects::CreateComputePipeline(device, shaders::kResolveDownscaleCS,
++                                                   sizeof(shaders::kResolveDownscaleCS),
++                                                   resolve_downscale_root_signature_.Get());
++  }
++  if (!resolve_downscale_root_signature_ || !resolve_downscale_pipeline_) {
++    resolve_downscale_pipeline_.Reset();
++    resolve_downscale_root_signature_.Reset();
++    REXGPU_WARN("Failed to initialize D3D12 resolve downscale readback pipeline");
++  }
++
++  if (bindless_resources_used_) {
++    // System bindless descriptors are created once all resources are initialized.
++    gpu::d3d12::objects::CreateBufferRawSRV(
++        device,
++        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
++                                      std::to_underlying(SystemBindlessView::kNullRawSRV)),
++        nullptr, 0);
++    gpu::d3d12::objects::CreateBufferRawUAV(
++        device,
++        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
++                                      std::to_underlying(SystemBindlessView::kNullRawUAV)),
++        nullptr, 0);
++    D3D12_SHADER_RESOURCE_VIEW_DESC null_srv_desc;
++    null_srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    null_srv_desc.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
++        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
++        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
++    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
++    null_srv_desc.Texture2DArray.MostDetailedMip = 0;
++    null_srv_desc.Texture2DArray.MipLevels = 1;
++    null_srv_desc.Texture2DArray.FirstArraySlice = 0;
++    null_srv_desc.Texture2DArray.ArraySize = 1;
++    null_srv_desc.Texture2DArray.PlaneSlice = 0;
++    null_srv_desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
++    device->CreateShaderResourceView(
++        nullptr, &null_srv_desc,
++        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
++                                      std::to_underlying(SystemBindlessView::kNullTexture2DArray)));
++    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
++    null_srv_desc.Texture3D.MostDetailedMip = 0;
++    null_srv_desc.Texture3D.MipLevels = 1;
++    null_srv_desc.Texture3D.ResourceMinLODClamp = 0.0f;
++    device->CreateShaderResourceView(
++        nullptr, &null_srv_desc,
++        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
++                                      std::to_underlying(SystemBindlessView::kNullTexture3D)));
++    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
++    null_srv_desc.TextureCube.MostDetailedMip = 0;
++    null_srv_desc.TextureCube.MipLevels = 1;
++    null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
++    device->CreateShaderResourceView(
++        nullptr, &null_srv_desc,
++        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
++                                      std::to_underlying(SystemBindlessView::kNullTextureCube)));
++    WriteGammaRampSRV(false, provider.OffsetViewDescriptor(
++                                 view_bindless_heap_cpu_start_,
++                                 std::to_underlying(SystemBindlessView::kGammaRampTableSRV)));
++    WriteGammaRampSRV(true, provider.OffsetViewDescriptor(
++                                view_bindless_heap_cpu_start_,
++                                std::to_underlying(SystemBindlessView::kGammaRampPWLSRV)));
++  }
++
++  occlusion_query_resources_available_ = !native_only_ && InitializeOcclusionQueryResources();
++#ifdef REXGLUE_ENABLE_PERF_COUNTERS
++  InitializeGPUTiming();
++#endif
++
++  std::memset(&system_constants_, 0, sizeof(system_constants_));
++
++  return true;
++}
++
++// The parts of the Xbox 360 GPU emulation (gpu.xenos.native_renderer=false, or when the native renderer can't start).
++bool D3D12CommandProcessor::SetupEmulation() {
++  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
++
++  u32 draw_resolution_scale_x, draw_resolution_scale_y;
++  bool draw_resolution_scale_not_clamped = TextureCache::GetConfigDrawResolutionScale(
++      GetGraphicsDriver().GetResolutionScaleX(), GetGraphicsDriver().GetResolutionScaleY(),
++      draw_resolution_scale_x, draw_resolution_scale_y);
++  if (!D3D12TextureCache::ClampDrawResolutionScaleToMaxSupported(
++          draw_resolution_scale_x, draw_resolution_scale_y, provider)) {
++    draw_resolution_scale_not_clamped = false;
++  }
++  if (!draw_resolution_scale_not_clamped) {
++    REXGPU_WARN(
++        "The requested draw resolution scale is not supported by the device or "
++        "the emulator, reducing to {}x{}",
++        draw_resolution_scale_x, draw_resolution_scale_y);
++  }
++
++  shared_memory_ = std::make_unique<D3D12SharedMemory>(*this, physical_memory_, write_watch_);
++  if (!shared_memory_->Initialize()) {
++    REXGPU_FAIL(false, "Failed to initialize shared memory");
++  }
++
++  // The render target cache comes first, as the bindless root signature depends on ROV use.
++  render_target_cache_ = std::make_unique<D3D12RenderTargetCache>(
++      *register_file_, GetXenosSettings(), physical_memory_, draw_resolution_scale_x,
++      draw_resolution_scale_y, *this, bindless_resources_used_);
++  if (!render_target_cache_->Initialize()) {
++    REXGPU_FAIL(false, "Failed to initialize the render target cache");
++  }
++  window_title_state_.store(kWindowTitleStateValid |
++                                static_cast<u32>(render_target_cache_->GetPath()) |
++                                (draw_resolution_scale_x << 8) | (draw_resolution_scale_y << 16),
++                            std::memory_order_release);
++
++  if (bindless_resources_used_) {
++    // Dynamic CBV and UAV ranges would overlap the unbounded SRV range, banned on Nvidia Fermi.
++    D3D12_ROOT_SIGNATURE_DESC root_signature_bindless_desc;
++    D3D12_ROOT_PARAMETER
++    root_parameters_bindless[kRootParameterBindlessCount];
++    root_signature_bindless_desc.NumParameters = kRootParameterBindlessCount;
++    root_signature_bindless_desc.pParameters = root_parameters_bindless;
++    root_signature_bindless_desc.NumStaticSamplers = 0;
++    root_signature_bindless_desc.pStaticSamplers = nullptr;
++    root_signature_bindless_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessFetchConstants];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kFetchConstants);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++    }
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessFloatConstantsVertex];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kFloatConstants);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
++    }
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessFloatConstantsPixel];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kFloatConstants);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++    }
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessDescriptorIndicesPixel];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kDescriptorIndices);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++    }
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessDescriptorIndicesVertex];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kDescriptorIndices);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
++    }
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessSystemConstants];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++    }
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessBoolLoopConstants];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
++      parameter.Descriptor.ShaderRegister =
++          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kBoolLoopConstants);
++      parameter.Descriptor.RegisterSpace = 0;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++    }
++    D3D12_DESCRIPTOR_RANGE root_shared_memory_view_ranges[2];
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessSharedMemory];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++      parameter.DescriptorTable.NumDescriptorRanges =
++          static_cast<u32>(rex::CountOf(root_shared_memory_view_ranges));
++      parameter.DescriptorTable.pDescriptorRanges = root_shared_memory_view_ranges;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++      {
++        auto& range = root_shared_memory_view_ranges[0];
++        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++        range.NumDescriptors = 1;
++        range.BaseShaderRegister =
++            static_cast<UINT>(DXBCShaderTranslator::SRVMainRegister::kSharedMemory);
++        range.RegisterSpace = static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kMain);
++        range.OffsetInDescriptorsFromTableStart = 0;
++      }
++      {
++        auto& range = root_shared_memory_view_ranges[1];
++        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
++        range.NumDescriptors = 1;
++        range.BaseShaderRegister =
++            static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kSharedMemory);
++        range.RegisterSpace = 0;
++        range.OffsetInDescriptorsFromTableStart = 1;
++      }
++    }
++    D3D12_DESCRIPTOR_RANGE root_bindless_sampler_range;
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessSamplerHeap];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++      parameter.DescriptorTable.NumDescriptorRanges = 1;
++      parameter.DescriptorTable.pDescriptorRanges = &root_bindless_sampler_range;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++      root_bindless_sampler_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
++      root_bindless_sampler_range.NumDescriptors = UINT_MAX;
++      root_bindless_sampler_range.BaseShaderRegister = 0;
++      root_bindless_sampler_range.RegisterSpace = 0;
++      root_bindless_sampler_range.OffsetInDescriptorsFromTableStart = 0;
++    }
++    D3D12_DESCRIPTOR_RANGE root_bindless_view_ranges[4];
++    {
++      auto& parameter = root_parameters_bindless[kRootParameterBindlessViewHeap];
++      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++      parameter.DescriptorTable.NumDescriptorRanges = 0;
++      parameter.DescriptorTable.pDescriptorRanges = root_bindless_view_ranges;
++      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++      if (render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
++        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
++                   rex::CountOf(root_bindless_view_ranges));
++        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
++        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
++        range.NumDescriptors = 1;
++        range.BaseShaderRegister = static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kEDRAM);
++        range.RegisterSpace = 0;
++        range.OffsetInDescriptorsFromTableStart =
++            static_cast<UINT>(SystemBindlessView::kEDRAMR32UintUAV);
++      }
++      // Nvidia Fermi forbids overlapping UAV and SRV ranges, so textures follow static ones.
++      {
++        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
++                   rex::CountOf(root_bindless_view_ranges));
++        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
++        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++        range.NumDescriptors = UINT_MAX;
++        range.BaseShaderRegister = 0;
++        range.RegisterSpace =
++            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTextures2DArray);
++        range.OffsetInDescriptorsFromTableStart =
++            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
++      }
++      {
++        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
++                   rex::CountOf(root_bindless_view_ranges));
++        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
++        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++        range.NumDescriptors = UINT_MAX;
++        range.BaseShaderRegister = 0;
++        range.RegisterSpace =
++            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTextures3D);
++        range.OffsetInDescriptorsFromTableStart =
++            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
++      }
++      {
++        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
++                   rex::CountOf(root_bindless_view_ranges));
++        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
++        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++        range.NumDescriptors = UINT_MAX;
++        range.BaseShaderRegister = 0;
++        range.RegisterSpace =
++            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTexturesCube);
++        range.OffsetInDescriptorsFromTableStart =
++            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
++      }
++    }
++    root_signature_bindless_vs_ =
++        gpu::d3d12::objects::CreateRootSignature(provider, root_signature_bindless_desc);
++    if (!root_signature_bindless_vs_) {
++      REXGPU_FAIL(false,
++                  "Failed to create the global root signature for bindless resources, "
++                  "the version for use without tessellation");
++    }
++    root_parameters_bindless[kRootParameterBindlessFloatConstantsVertex].ShaderVisibility =
++        D3D12_SHADER_VISIBILITY_DOMAIN;
++    root_parameters_bindless[kRootParameterBindlessDescriptorIndicesVertex].ShaderVisibility =
++        D3D12_SHADER_VISIBILITY_DOMAIN;
++    root_signature_bindless_ds_ =
++        gpu::d3d12::objects::CreateRootSignature(provider, root_signature_bindless_desc);
++    if (!root_signature_bindless_ds_) {
++      REXGPU_FAIL(false,
++                  "Failed to create the global root signature for bindless resources, "
++                  "the version for use with tessellation");
++    }
++  }
++
++  primitive_processor_ = std::make_unique<D3D12PrimitiveProcessor>(
++      *register_file_, GetXenosSettings(), physical_memory_, write_watch_, *shared_memory_, *this);
++  if (!primitive_processor_->Initialize()) {
++    REXGPU_FAIL(false, "Failed to initialize the geometric primitive processor");
+   }
+ 
+-  D3D12_ROOT_PARAMETER
+-  resolve_downscale_root_parameters[static_cast<UINT>(ResolveDownscaleRootParameter::kCount)];
+-  {
+-    D3D12_ROOT_PARAMETER& constants_parameter = resolve_downscale_root_parameters[static_cast<UINT>(
+-        ResolveDownscaleRootParameter::kConstants)];
+-    constants_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+-    constants_parameter.Constants.ShaderRegister = 0;
+-    constants_parameter.Constants.RegisterSpace = 0;
+-    constants_parameter.Constants.Num32BitValues = sizeof(ResolveDownscaleConstants) / sizeof(u32);
+-    constants_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  }
+-  D3D12_DESCRIPTOR_RANGE resolve_downscale_source_range;
+-  resolve_downscale_source_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+-  resolve_downscale_source_range.NumDescriptors = 1;
+-  resolve_downscale_source_range.BaseShaderRegister = 0;
+-  resolve_downscale_source_range.RegisterSpace = 0;
+-  resolve_downscale_source_range.OffsetInDescriptorsFromTableStart = 0;
+-  {
+-    D3D12_ROOT_PARAMETER& source_parameter = resolve_downscale_root_parameters[static_cast<UINT>(
+-        ResolveDownscaleRootParameter::kSource)];
+-    source_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-    source_parameter.DescriptorTable.NumDescriptorRanges = 1;
+-    source_parameter.DescriptorTable.pDescriptorRanges = &resolve_downscale_source_range;
+-    source_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  }
+-  D3D12_DESCRIPTOR_RANGE resolve_downscale_destination_range;
+-  resolve_downscale_destination_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+-  resolve_downscale_destination_range.NumDescriptors = 1;
+-  resolve_downscale_destination_range.BaseShaderRegister = 0;
+-  resolve_downscale_destination_range.RegisterSpace = 0;
+-  resolve_downscale_destination_range.OffsetInDescriptorsFromTableStart = 0;
+-  {
+-    D3D12_ROOT_PARAMETER& destination_parameter =
+-        resolve_downscale_root_parameters[static_cast<UINT>(
+-            ResolveDownscaleRootParameter::kDestination)];
+-    destination_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-    destination_parameter.DescriptorTable.NumDescriptorRanges = 1;
+-    destination_parameter.DescriptorTable.pDescriptorRanges = &resolve_downscale_destination_range;
+-    destination_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+-  }
+-  D3D12_ROOT_SIGNATURE_DESC resolve_downscale_root_signature_desc;
+-  resolve_downscale_root_signature_desc.NumParameters =
+-      static_cast<UINT>(ResolveDownscaleRootParameter::kCount);
+-  resolve_downscale_root_signature_desc.pParameters = resolve_downscale_root_parameters;
+-  resolve_downscale_root_signature_desc.NumStaticSamplers = 0;
+-  resolve_downscale_root_signature_desc.pStaticSamplers = nullptr;
+-  resolve_downscale_root_signature_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+-  *(resolve_downscale_root_signature_.ReleaseAndGetAddressOf()) =
+-      gpu::d3d12::objects::CreateRootSignature(provider, resolve_downscale_root_signature_desc);
+-  if (resolve_downscale_root_signature_) {
+-    *(resolve_downscale_pipeline_.ReleaseAndGetAddressOf()) =
+-        gpu::d3d12::objects::CreateComputePipeline(device, shaders::kResolveDownscaleCS,
+-                                                   sizeof(shaders::kResolveDownscaleCS),
+-                                                   resolve_downscale_root_signature_.Get());
++  texture_cache_ = D3D12TextureCache::Create(*register_file_, GetXenosSettings(), *shared_memory_,
++                                             draw_resolution_scale_x, draw_resolution_scale_y,
++                                             *this, bindless_resources_used_);
++  if (!texture_cache_) {
++    REXGPU_FAIL(false, "Failed to initialize the texture cache");
+   }
+-  if (!resolve_downscale_root_signature_ || !resolve_downscale_pipeline_) {
+-    resolve_downscale_pipeline_.Reset();
+-    resolve_downscale_root_signature_.Reset();
+-    REXGPU_WARN("Failed to initialize D3D12 resolve downscale readback pipeline");
++
++  pipeline_cache_ = std::make_unique<PipelineCache>(*this, *register_file_, *render_target_cache_,
++                                                    bindless_resources_used_);
++  if (!pipeline_cache_->Initialize()) {
++    REXGPU_FAIL(false, "Failed to initialize the graphics pipeline cache");
+   }
+ 
+   if (bindless_resources_used_) {
+-    // System bindless descriptors are created once all resources are initialized.
+-    gpu::d3d12::objects::CreateBufferRawSRV(
+-        device,
+-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+-                                      std::to_underlying(SystemBindlessView::kNullRawSRV)),
+-        nullptr, 0);
+-    gpu::d3d12::objects::CreateBufferRawUAV(
+-        device,
+-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+-                                      std::to_underlying(SystemBindlessView::kNullRawUAV)),
+-        nullptr, 0);
+-    D3D12_SHADER_RESOURCE_VIEW_DESC null_srv_desc;
+-    null_srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-    null_srv_desc.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+-        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
+-        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
+-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+-    null_srv_desc.Texture2DArray.MostDetailedMip = 0;
+-    null_srv_desc.Texture2DArray.MipLevels = 1;
+-    null_srv_desc.Texture2DArray.FirstArraySlice = 0;
+-    null_srv_desc.Texture2DArray.ArraySize = 1;
+-    null_srv_desc.Texture2DArray.PlaneSlice = 0;
+-    null_srv_desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
+-    device->CreateShaderResourceView(
+-        nullptr, &null_srv_desc,
+-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+-                                      std::to_underlying(SystemBindlessView::kNullTexture2DArray)));
+-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+-    null_srv_desc.Texture3D.MostDetailedMip = 0;
+-    null_srv_desc.Texture3D.MipLevels = 1;
+-    null_srv_desc.Texture3D.ResourceMinLODClamp = 0.0f;
+-    device->CreateShaderResourceView(
+-        nullptr, &null_srv_desc,
+-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+-                                      std::to_underlying(SystemBindlessView::kNullTexture3D)));
+-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+-    null_srv_desc.TextureCube.MostDetailedMip = 0;
+-    null_srv_desc.TextureCube.MipLevels = 1;
+-    null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
+-    device->CreateShaderResourceView(
+-        nullptr, &null_srv_desc,
+-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+-                                      std::to_underlying(SystemBindlessView::kNullTextureCube)));
+     shared_memory_->WriteRawSRVDescriptor(
+         provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+                                       std::to_underlying(SystemBindlessView::kSharedMemoryRawSRV)));
+@@ -1513,27 +1596,18 @@ bool D3D12CommandProcessor::SetupContext() {
+             view_bindless_heap_cpu_start_,
+             std::to_underlying(SystemBindlessView::kEDRAMR32G32B32A32UintUAV)),
+         4);
+-    WriteGammaRampSRV(false, provider.OffsetViewDescriptor(
+-                                 view_bindless_heap_cpu_start_,
+-                                 std::to_underlying(SystemBindlessView::kGammaRampTableSRV)));
+-    WriteGammaRampSRV(true, provider.OffsetViewDescriptor(
+-                                view_bindless_heap_cpu_start_,
+-                                std::to_underlying(SystemBindlessView::kGammaRampPWLSRV)));
+   }
+-
+-  occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-  InitializeGPUTiming();
+-#endif
+-
+-  std::memset(&system_constants_, 0, sizeof(system_constants_));
+-
+   return true;
+ }
+ 
+ void D3D12CommandProcessor::ShutdownContext() {
+   window_title_state_.store(0, std::memory_order_release);
+   AwaitAllQueueOperationsCompletion();
++  {
++    std::lock_guard<std::mutex> lock(g_native_renderer_mutex);
++    g_native_renderer = nullptr;
++  }
++  native_renderer_.reset();
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+@@ -1597,6 +1671,7 @@ void D3D12CommandProcessor::ShutdownContext() {
    resolve_downscale_root_signature_.Reset();
  
    apply_gamma_pwl_fxaa_luma_pipeline_.Reset();
@@ -42,7 +1016,82 @@ index 73cab1f..c820eaa 100644
    apply_gamma_pwl_pipeline_.Reset();
    apply_gamma_table_fxaa_luma_pipeline_.Reset();
    apply_gamma_table_pipeline_.Reset();
-@@ -1891,8 +1901,14 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1674,6 +1749,9 @@ void D3D12CommandProcessor::ShutdownContext() {
+ 
+ void D3D12CommandProcessor::WriteRegister(u32 index, u32 value) {
+   CommandProcessor::WriteRegister(index, value);
++  if (native_only_) {
++    return;
++  }
+ 
+   if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+       index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
+@@ -1712,6 +1790,10 @@ void D3D12CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u3
+   if (!num_registers) {
+     return;
+   }
++  if (native_only_) {
++    CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
++    return;
++  }
+   u32 end_index = start_index + num_registers - 1;
+ 
+   auto range_has_any_constant_usage = [](const u64* usage_map, u32 first_constant,
+@@ -1822,9 +1904,28 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
+   xenos::TextureFormat frontbuffer_format;
+   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
+-  ID3D12Resource* swap_texture_resource =
+-      texture_cache_->RequestSwapTexture(swap_texture_srv_desc, frontbuffer_format,
+-                                         &frontbuffer_width_unscaled, &frontbuffer_height_unscaled);
++  ID3D12Resource* swap_texture_resource;
++  gw2::D3D12Renderer::Output native_output;
++  if (native_only_) {
++    native_output = native_renderer_->Render();
++    if (!native_output.resource) {  // the native renderer said why it stopped
++      EndSubmission(true);
++      return;
++    }
++    swap_texture_resource = native_output.resource;
++    swap_texture_srv_desc = {};
++    swap_texture_srv_desc.Format = native_output.format;
++    swap_texture_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
++    swap_texture_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++    swap_texture_srv_desc.Texture2D.MipLevels = 1;
++    frontbuffer_format = xenos::TextureFormat::k_2_10_10_10;
++    frontbuffer_width_unscaled = native_output.guest_width;
++    frontbuffer_height_unscaled = native_output.guest_height;
++  } else {
++    swap_texture_resource = texture_cache_->RequestSwapTexture(
++        swap_texture_srv_desc, frontbuffer_format, &frontbuffer_width_unscaled,
++        &frontbuffer_height_unscaled);
++  }
+   if (!swap_texture_resource) {
+     const auto& regs = *register_file_;
+     auto fetch = regs.GetTextureFetch(0);
+@@ -1835,8 +1936,10 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   }
+   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
+   // Swap textures may be allocation padded, so use the swap packet region scaled to the source.
+-  u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
+-  u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
++  u32 source_width_scaled =
++      native_only_ ? native_output.width : static_cast<u32>(swap_texture_desc.Width);
++  u32 source_height_scaled =
++      native_only_ ? native_output.height : static_cast<u32>(swap_texture_desc.Height);
+   auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
+                                       u32 source_scaled) -> u32 {
+     if (!source_scaled) {
+@@ -1872,7 +1975,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
+                             (source_width_scaled != frontbuffer_width_unscaled ||
+                              source_height_scaled != frontbuffer_height_unscaled);
+-  if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
++  if (texture_cache_ && texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
+     static bool draw_scale_swap_unscaled_logged = false;
+     if (!draw_scale_swap_unscaled_logged) {
+       draw_scale_swap_unscaled_logged = true;
+@@ -1891,8 +1994,14 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
  
    presenter->RefreshGuestOutput(
        guest_output_width, guest_output_height, display_width, display_height,
@@ -58,7 +1107,7 @@ index 73cab1f..c820eaa 100644
          const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
          ID3D12Device* device = provider.GetDevice();
  
-@@ -2141,6 +2157,50 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -2141,6 +2250,50 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
    EndSubmission(true);
  }
  
@@ -109,11 +1158,170 @@ index 73cab1f..c820eaa 100644
  void D3D12CommandProcessor::OnPrimaryBufferEnd() {
    if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_ &&
        CanEndSubmissionImmediately()) {
+@@ -2151,7 +2304,8 @@ void D3D12CommandProcessor::OnPrimaryBufferEnd() {
+ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
+                                           [[maybe_unused]] u32 guest_address,
+                                           const u32* host_address, u32 dword_count) {
+-  return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
++  return pipeline_cache_ ? pipeline_cache_->LoadShader(shader_type, host_address, dword_count)
++                         : nullptr;
+ }
+ 
+ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType primitive_type,
+@@ -2696,6 +2850,9 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
+ 
+ bool D3D12CommandProcessor::IssueCopy() {
+   REX_PROFILE_SCOPE("gpu");
++  if (native_only_) {
++    return true;
++  }
+   if (!BeginSubmission(true)) {
+     return false;
+   }
+@@ -3018,13 +3175,12 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
+     resources_for_deletion_.pop_front();
+   }
+ 
+-  shared_memory_->CompletedSubmissionUpdated();
+-
+-  render_target_cache_->CompletedSubmissionUpdated();
+-
+-  primitive_processor_->CompletedSubmissionUpdated();
+-
+-  texture_cache_->CompletedSubmissionUpdated(submission_completed_);
++  if (!native_only_) {
++      shared_memory_->CompletedSubmissionUpdated();
++      render_target_cache_->CompletedSubmissionUpdated();
++      primitive_processor_->CompletedSubmissionUpdated();
++      texture_cache_->CompletedSubmissionUpdated(submission_completed_);
++  }
+ }
+ 
+ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason) {
+@@ -3142,11 +3298,11 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+     }
+     primitive_topology_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+ 
+-    render_target_cache_->BeginSubmission();
+-
+-    primitive_processor_->BeginSubmission();
+-
+-    texture_cache_->BeginSubmission(submission_current_);
++    if (!native_only_) {
++      render_target_cache_->BeginSubmission();
++      primitive_processor_->BeginSubmission();
++      texture_cache_->BeginSubmission(submission_current_);
++    }
+   }
+ 
+   if (is_opening_frame) {
+@@ -3180,9 +3336,10 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+     EvictOldReadbackBuffers(readback_buffers_);
+     EvictOldReadbackBuffers(memexport_readback_buffers_);
+ 
+-    primitive_processor_->BeginFrame();
+-
+-    texture_cache_->BeginFrame();
++    if (!native_only_) {
++      primitive_processor_->BeginFrame();
++      texture_cache_->BeginFrame();
++    }
+   }
+ 
+   return true;
+@@ -3209,7 +3366,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+ 
+   bool is_closing_frame = is_swap && frame_open_;
+ 
+-  if (is_closing_frame) {
++  if (is_closing_frame && !native_only_) {
+     texture_cache_->EndFrame();
+ 
+     primitive_processor_->EndFrame();
+@@ -3224,7 +3381,9 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+       active_occlusion_query_ = {};
+     }
+ 
+-    pipeline_cache_->EndSubmission();
++    if (pipeline_cache_) {
++      pipeline_cache_->EndSubmission();
++    }
+ 
+     // Resources with queued barriers may be destroyed between frames, so submit barriers now.
+     SubmitBarriers();
+@@ -3307,6 +3466,10 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+       }
+       constant_buffer_pool_->ClearCache();
+ 
++      if (native_only_) {
++        return true;
++      }
++
+       texture_cache_->ClearCache();
+ 
+       // Root signatures are not cleared, as the pipelines that reference them are not destroyed.
+@@ -3323,7 +3486,8 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+ }
+ 
+ bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
+-  return !submission_open_ || GetXenosSettings().async_shader_compilation.Get() ||
++  return !submission_open_ || !pipeline_cache_ ||
++         GetXenosSettings().async_shader_compilation.Get() ||
+          !pipeline_cache_->IsCreatingPipelines();
+ }
+ 
+@@ -4836,3 +5000,14 @@ void D3D12CommandProcessor::WriteGammaRampSRV(bool is_pwl,
+ }
+ 
+ }  // namespace rex::gpu::d3d12
++
++// Called by the game's thread for every D3D call that can draw. kind: gw2::Call, r: r3 to r10. Returns whether our
++// renderer draws it, so that nobody needs the console's command packets for it.
++extern "C" __declspec(dllexport) bool gw2_native_call(uint32_t kind, const uint8_t* base, const uint32_t* r) {
++  std::lock_guard<std::mutex> lock(rex::gpu::d3d12::g_native_renderer_mutex);
++  if (rex::gpu::d3d12::g_native_renderer) {
++    rex::gpu::d3d12::g_native_renderer->Record(gw2::Call(kind), base, r);
++    return true;
++  }
++  return false;
++}
 diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/command_processor.h
-index ee5c81c..2c79e55 100644
+index ee5c81c..3eca59b 100644
 --- a/src/gpu/xenos/d3d12/command_processor.h
 +++ b/src/gpu/xenos/d3d12/command_processor.h
-@@ -553,6 +553,12 @@ class D3D12CommandProcessor : public CommandProcessor {
+@@ -46,6 +46,10 @@
+ #include "gpu/xenos/xenos_counters.h"
+ #endif
+ 
++namespace gw2 {
++class D3D12Renderer;
++}
++
+ namespace rex::gpu::d3d12 {
+ 
+ class D3D12CommandProcessor : public CommandProcessor {
+@@ -220,6 +224,10 @@ class D3D12CommandProcessor : public CommandProcessor {
+ 
+  protected:
+   bool SetupContext() override;
++  /** Creates what the Xbox 360 GPU emulation needs. Not called when the native renderer runs. */
++  bool SetupEmulation();
++  /** Draws the game from the calls it makes to its D3D library. The draw packets are skipped then. */
++  void SetupNativeRenderer();
+   void ShutdownContext() override;
+ 
+   void WriteRegister(u32 index, u32 value) override;
+@@ -465,6 +473,9 @@ class D3D12CommandProcessor : public CommandProcessor {
+   /** Bindless is much faster than bindful, where CopyDescriptorsSimple dominates UpdateBindings. */
+   bool bindless_resources_used_ = false;
+ 
++  std::unique_ptr<gw2::D3D12Renderer> native_renderer_;
++  bool native_only_ = false;  // the emulation's parts below do not exist
++
+   std::unique_ptr<D3D12SharedMemory> shared_memory_;
+ 
+   std::unique_ptr<D3D12RenderTargetCache> render_target_cache_;
+@@ -553,6 +564,12 @@ class D3D12CommandProcessor : public CommandProcessor {
    Microsoft::WRL::ComPtr<ID3D12PipelineState> apply_gamma_table_fxaa_luma_pipeline_;
    Microsoft::WRL::ComPtr<ID3D12PipelineState> apply_gamma_pwl_pipeline_;
    Microsoft::WRL::ComPtr<ID3D12PipelineState> apply_gamma_pwl_fxaa_luma_pipeline_;

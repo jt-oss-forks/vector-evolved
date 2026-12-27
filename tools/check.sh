@@ -1,6 +1,6 @@
 #!/bin/bash
 # check.sh [work folder]: quick checks that need no game files and no build of the program. GitHub runs them on every push.
-# Our changes must fit the pinned SDK, gpu/shaders.h must match gpu/shaders/, and the scripts must be valid.
+# Our changes must fit the pinned SDK, gpu/shaders.h and gpu/shaders_d3d12.h must match gpu/shaders/, and the scripts must be valid.
 # Needs Git, Python 3.10, CMake and a C++ compiler. The work folder (default: a new one) keeps the shader compiler.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
@@ -9,7 +9,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 echo "== Scripts"
 for f in tools/*.sh packaging/linux/AppRun; do bash -n "$f" || fail "$f is not valid"; done
-python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' gpu/compile.py
+for f in gpu/*.py; do python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f"; done
 python3 -m json.tool recomplauncher.json > /dev/null
 python3 -m json.tool CMakePresets.json > /dev/null
 
@@ -34,6 +34,7 @@ for f in gpu/sdk-changes/*.patch; do
 done
 
 echo "== Shaders"
+python3 gpu/compile_d3d12.py --check
 # Another version of the shader compiler writes other code, so it is the one of the SDK.
 compiler=$work/glslang-$(git -C "$sdk/thirdparty/glslang" rev-parse HEAD)
 if [ ! -x "$compiler" ]; then

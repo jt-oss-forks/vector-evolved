@@ -58,8 +58,8 @@ shaders. GitHub runs it on every push.
 | `src/game_copy.cpp` | Reads the player's copy |
 | `src/game_code.cpp`, `src/game_module.cpp` | Make that code and load it |
 | `gpu/frame_recorder.cpp`, `gpu/frame.h` | Turn the drawing calls of the game into a plain list of what to draw |
-| `gpu/vulkan_renderer.cpp`, `gpu/shaders/` | Our renderer and its shaders, built into the SDK's Vulkan driver. `gpu/compile.py` makes `gpu/shaders.h` |
-| `gpu/d3d12_*`, `gpu/sdk-changes/` | HDR and direct copies for Direct3D 12, and our changes to the SDK by topic |
+| `gpu/vulkan_renderer.cpp`, `gpu/d3d12_renderer.cpp`, `gpu/shaders/` | Our renderers and their shaders, built into the SDK's drivers. `gpu/compile.py` makes `gpu/shaders.h`, `gpu/compile_d3d12.py` (Windows) `gpu/shaders_d3d12.h` |
+| Other `gpu/d3d12_*`, `gpu/sdk-changes/` | HDR and direct copies for Direct3D 12, and our changes to the SDK by topic |
 | `src/draw_calls.cpp` | Tells the renderer what the game draws, and lets the game sleep while the graphics chip works |
 | `src/game_menu.cpp`, `src/menu_*` | The launcher and the menu in the game, and mouse and keyboard in the game's own menus |
 | `src/pads.cpp` | Controllers: who plays with which one, and the buttons |

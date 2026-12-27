@@ -148,7 +148,7 @@ index f743ad5..c67854d 100644
      const f64 limit = owner.GetSettings().frame_limit.Get();
      const auto now = std::chrono::steady_clock::now();
 diff --git a/src/gpu/xenos/CMakeLists.txt b/src/gpu/xenos/CMakeLists.txt
-index 958fff9..a923bf7 100644
+index 958fff9..bc90cd6 100644
 --- a/src/gpu/xenos/CMakeLists.txt
 +++ b/src/gpu/xenos/CMakeLists.txt
 @@ -35,6 +35,8 @@ set(REXGPU_XENOS_SPIRV_SOURCES
@@ -160,7 +160,16 @@ index 958fff9..a923bf7 100644
      vulkan/deferred_command_buffer.cpp
      vulkan/command_processor.cpp
      vulkan/pipeline_cache.cpp
-@@ -180,6 +182,9 @@ rexgpu_xenos_library(
+@@ -59,6 +61,8 @@ if (REXGLUE_GPU_D3D12)
+   set(REXGPU_XENOS_D3D12_SOURCES
+       d3d12/d3d12_xenos_graphics_driver.cpp
+       d3d12/d3d12_xenos_provider.cpp
++      vulkan/frame_recorder.cpp
++      vulkan/d3d12_renderer.cpp
+       d3d12/command_processor.cpp
+       d3d12/primitive_processor.cpp
+       d3d12/render_target_cache.cpp
+@@ -180,6 +184,9 @@ rexgpu_xenos_library(
    rexgpu-xenos-vulkan gpu-xenos-vulkan "ReXGlue Xenos GPU emulation on Vulkan"
    ${REXGPU_XENOS_VULKAN_ALL}
  )
@@ -170,6 +179,16 @@ index 958fff9..a923bf7 100644
  target_compile_definitions(rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC)
  target_link_libraries(
    rexgpu-xenos-vulkan
+@@ -214,6 +221,9 @@ if (REXGLUE_GPU_D3D12)
+             dxguid
+             dxc-headers
+   )
++  set_source_files_properties(
++    vulkan/d3d12_renderer.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers"
++  )
+   if (REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES)
+     set_source_files_properties(
+       ${REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS
 diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
 index f37f346..95c93d8 100644
 --- a/src/gpu/xenos/command_processor.cpp
@@ -464,7 +483,7 @@ index 0e68e2d..06c0127 100644
     * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
     * The caller manages shared memory, so the implementation only loads the data into the texture.
 diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
-index 6296a1a..22a894d 100644
+index 6296a1a..afbb4cd 100644
 --- a/src/gpu/xenos/xenos_settings.h
 +++ b/src/gpu/xenos/xenos_settings.h
 @@ -68,6 +68,28 @@ class XenosSettings : public SettingOwner {
@@ -472,7 +491,7 @@ index 6296a1a..22a894d 100644
    REX_SETTING(i32, primitive_processor_cache_min_indices, 0,
                "Minimum indices for primitive processor cache", Range{0, 1000000});
 +  REX_SETTING(bool, native_renderer, true,
-+              "Vulkan: draw the game from the calls it makes to its graphics library instead of "
++              "Draw the game from the calls it makes to its graphics library instead of "
 +              "emulating the Xbox 360 GPU",
 +              kRequiresRestart);
 +  REX_SETTING(i32, native_scale_quarters, 0,
