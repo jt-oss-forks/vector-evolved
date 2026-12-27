@@ -1,0 +1,37 @@
+# Quick checks on every push. No game files, no keys, no server: this only reads the public repository.
+name: Check
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: PowerShell scripts
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($file in Get-ChildItem tools/*.ps1) {
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+            foreach ($one in $errors) { "$($file.Name):$($one.Extent.StartLineNumber): $($one.Message)"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Shader compiler from the last run
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/check/glslang-*
+          key: glslang-${{ runner.os }}-${{ hashFiles('tools/build-linux.sh', 'tools/check.sh') }}
+      - name: SDK changes, shaders and scripts
+        run: tools/check.sh "$RUNNER_TEMP/check"

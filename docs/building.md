@@ -45,6 +45,9 @@ GitHub.
 `.\tools\play-replays.ps1 -Replays <folder with .gw2r files>` plays recorded rounds as fast as possible and checks that the
 score and the state of the game are the same as in the recording. It expects the extracted game in `assets\`.
 
+`tools/check.sh` (Linux) needs no game files: it checks that our changes fit the SDK and that `gpu/shaders.h` matches the
+shaders. GitHub runs it on every push.
+
 ## Layout
 
 | Path | Contents |
