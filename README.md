@@ -6,9 +6,9 @@
 
 [![Latest release](https://img.shields.io/github/v/release/rauwman/vector-evolved?label=release&style=for-the-badge&color=0b7c99&labelColor=0b0c14&cacheSeconds=300)](https://github.com/rauwman/vector-evolved/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/rauwman/vector-evolved/total?style=for-the-badge&color=0b7c99&labelColor=0b0c14&cacheSeconds=300)](https://github.com/rauwman/vector-evolved/releases)
-[![Windows](https://img.shields.io/badge/WINDOWS-0b7c99?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0xIDFoMTAuNHYxMC40SDF6TTEyLjYgMUgyM3YxMC40SDEyLjZ6TTEgMTIuNmgxMC40VjIzSDF6TTEyLjYgMTIuNkgyM1YyM0gxMi42eiIvPjwvc3ZnPg%3D%3D&logoColor=white)](#start)
-[![Linux](https://img.shields.io/badge/LINUX-0a7f66?style=for-the-badge&logo=linux&logoColor=white)](#start)
-[![Steam Deck](https://img.shields.io/badge/STEAM%20DECK-4a7d1a?style=for-the-badge&logo=steamdeck&logoColor=white)](#start)
+[![Windows](docs/images/badge-windows.svg)](#start)
+[![Linux](docs/images/badge-linux.svg)](#start)
+[![Steam Deck](docs/images/badge-steam-deck.svg)](#start)
 
 <a href="https://recomplauncher.com/game/geometry-wars-retro-evolved-2-online"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
