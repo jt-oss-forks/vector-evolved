@@ -118,7 +118,7 @@ void Draw(PPCContext& ctx, uint8_t* base) {
   constexpr std::array<uint32_t, 3> kStrengths = {0x821B3A30, 0x821B3A64, 0x821B3D94};
   // How much of what is behind it the glow in front takes away. With HDR the game's 0.75 leaves holes in explosions.
   constexpr uint32_t kDarkening = 0x821B3CC4;
-  static const bool hdr = HdrState() != 0;  // a window that does not take it gets a normal picture
+  const bool hdr = HdrState() != 0;  // a window that does not take it gets a normal picture. Not known yet for the first ones
   const float glow = g_glow, darkening = hdr ? g_darkening.load() : 0.0f;
   // The game finds its own values again afterwards.
   std::array<float, kStrengths.size()> strengths;
