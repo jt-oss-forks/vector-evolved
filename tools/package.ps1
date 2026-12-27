@@ -60,7 +60,6 @@ foreach ($file in Get-ChildItem $stage -File | Where-Object { $_.Extension -in '
         if ($dll -match '^(msvcp|vcruntime|concrt)' -and $dll -notin $have) { throw "$($file.Name) needs $dll" }
     }
 }
-if (-not (Test-Path "$stage\geometry_wars_retro_evolved_2.exe")) { throw 'The updater of versions up to 1.6 needs geometry_wars_retro_evolved_2.exe' }
 $game = Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -match '\.(xex|gw2r|key|pdb|log)$' -or $_.Name -match '^gw2_game' }
 if ($game) { throw "These files do not belong in a package: $($game.Name -join ', ')" }
 # No path of this computer in a file: the folder this one is in, and the folder of the user.

@@ -65,7 +65,6 @@ score and the state of the game are the same as in the recording. It expects the
 | `src/old_version.cpp` | Takes over the saves and settings of versions up to 1.6 |
 | `src/updater.cpp` | Looks for a new version and installs it |
 | `src/steam_shortcut.cpp`, `src/steam_pictures.cpp` | Adds the game to the player's Steam library, with pictures from the player's copy |
-| `src/old_name_win.cpp` | The program's name up to 1.6, for its updater and old shortcuts |
 | `packaging/` | What the packages contain besides the program |
 | `src/replay_*`, `src/leaderboard_screen.cpp` | Recording, playing and watching rounds |
 | `src/score_boards.cpp`, `src/live_answers.cpp`, `src/online_*` | Scores, leaderboards, friends and the account on the server |

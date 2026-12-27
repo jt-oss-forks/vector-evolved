@@ -4,7 +4,7 @@
 # (src/game_code.cpp), so building it needs no game files.
 
 cmake_minimum_required(VERSION 3.25)
-project(vector_evolved VERSION 1.8.2 LANGUAGES C CXX)
+project(vector_evolved VERSION 1.8.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,7 +55,6 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/release_key/gw2_release_key.h"
      CONTENT "#define GW2_RELEASE_KEY \"@GW2_RELEASE_KEY@\"\n" @ONLY)
 if (WIN32)
   target_link_libraries(vector_evolved PRIVATE winhttp)
-  add_executable(geometry_wars_retro_evolved_2 WIN32 src/old_name_win.cpp src/icon.rc)
 endif ()
 
 # What makes the game code on the player's computer: rexglue, and in compiler/ the small compiler of

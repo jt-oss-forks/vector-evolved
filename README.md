@@ -12,7 +12,7 @@
 
 <a href="https://recomplauncher.com/game/geometry-wars-retro-evolved-2-online"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-[Download](https://github.com/rauwman/vector-evolved/releases/latest) · [Leaderboard](https://gw2.rauwman.org) · [Report a problem](https://github.com/rauwman/vector-evolved/issues)
+[Download](https://github.com/rauwman/vector-evolved/releases/latest) · [Leaderboard](https://gw2.rauwman.org) · [Discord](https://discord.gg/Nes7QkP5Sp) · [Report a problem](#help-and-community)
 
 ![Main menu of the game](docs/images/main-menu.webp)
 
@@ -76,7 +76,7 @@
 2. Open **System** and choose your copy: the package from your console or a folder with the extracted game.
 3. Press **Play**.
 
-Coming from version 1.6? Let it update itself, or put the new files over the old ones. Saves, settings and your online name stay.
+Coming from version 1.6? On Windows, versions 1.6.5 and 1.6.6 cannot update themselves to this version: put the new files over the old ones, delete `geometry_wars_retro_evolved_2.exe` and start `vector_evolved.exe`. All others can update themselves. Saves, settings and your online name stay.
 
 A graphics card with Vulkan is needed; on Windows, Direct3D 12 works too. Rounds are played with a controller; the menus also work with mouse and keyboard.
 
@@ -89,9 +89,17 @@ A graphics card with Vulkan is needed; on Windows, Direct3D 12 works too. Rounds
 </tr>
 </table>
 
+## Help and community
+
+Questions, ideas or a run you are proud of? Join the [Discord server](https://discord.gg/Nes7QkP5Sp).
+
+**Something does not work?** In the launcher, open **System** and press **Copy report** next to "Report a problem". It copies your version, system and settings; nothing is sent. Paste it into a post in **#support** on Discord or into a [new issue on GitHub](https://github.com/rauwman/vector-evolved/issues/new), and add what happened.
+
+Never post your account key, not even when you ask for help.
+
 ## How it is made
 
-The game's code is translated to PC code by the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk). Renderer, launcher, leaderboard and everything else here is this project's own work, written with heavy AI assistance (Claude) and directed and tested by the maintainer. There was no independent review, so expect rough edges and [report them](https://github.com/rauwman/vector-evolved/issues).
+The game's code is translated to PC code by the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk). Renderer, launcher, leaderboard and everything else here is this project's own work, written with heavy AI assistance (Claude) and directed and tested by the maintainer. There was no independent review, so expect rough edges and [report them](#help-and-community).
 
 How to build it and what is where: [docs/building.md](docs/building.md).
 
@@ -99,7 +107,7 @@ How to build it and what is where: [docs/building.md](docs/building.md).
 
 - Geometry Wars: Retro Evolved 2 was made by Bizarre Creations. This project is not affiliated with or endorsed by the game's makers or publishers.
 - [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk): recompiler and runtime.
-- Versions up to 1.6 were a different program with its own history and credits: [vector-evolved-classic](https://github.com/rauwman/vector-evolved-classic).
+- Versions up to 1.6 were a different program with its own history and credits: [geometry-wars-retro-evolved-2-online](https://github.com/rauwman/geometry-wars-retro-evolved-2-online).
 
 ## License
 
