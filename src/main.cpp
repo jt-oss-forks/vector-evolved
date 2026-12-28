@@ -68,7 +68,7 @@ class GameSettings : public rex::SettingOwner {
   REX_SETTING(bool, show_launcher, true, "Shows the launcher at each start. Off: the game starts right away");
   REX_SETTING(bool, pause_in_background, true, "Pauses the round when another window comes to the front");
   REX_SETTING(std::string, online_name, "", "Name of the online account", rex::kRequiresRestart);
-  REX_SETTING(std::string, update_url, "https://api.github.com/repositories/1422644262/releases/latest",
+  REX_SETTING(std::string, update_url, "",  // Update the custom build from Git.
               "Where to look for a new version. Empty: nowhere", rex::kNoSave);
   REX_SETTING(std::string, player_order, "", "Controller of each player, such as 2134. Empty: the first to press a button is player one");
   REX_SETTING(std::string, glow, "original", "How strong the game glows", rex::Allowed("original", "reduced", "off"));
