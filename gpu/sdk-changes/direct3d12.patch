@@ -1,5 +1,5 @@
 diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
-index 73cab1f..1932dbc 100644
+index 73cab1f..3e3e0c6 100644
 --- a/src/gpu/xenos/d3d12/command_processor.cpp
 +++ b/src/gpu/xenos/d3d12/command_processor.cpp
 @@ -14,6 +14,9 @@
@@ -59,7 +59,7 @@ index 73cab1f..1932dbc 100644
 +  const u32 quarters = static_cast<u32>(settings.native_scale_quarters.Get());
 +  device.scale_quarters = quarters ? quarters : 4 * GetGraphicsDriver().GetResolutionScaleX();
 +  const u32 scale_quarters = device.scale_quarters;
-+  device.hdr = settings.hdr.Get();
++  device.hdr = gw2::hdr_drawn;
 +  device.stats = settings.native_stats.Get();
 +  device.log = [](bool error, const std::string& text) {
 +    if (error) {
@@ -347,7 +347,7 @@ index 73cab1f..1932dbc 100644
    if (!apply_gamma_root_signature_) {
      REXGPU_FAIL(false, "Failed to create the gamma ramp application root signature");
    }
-+  if (GetXenosSettings().hdr.Get()) {
++  if (gw2::hdr_drawn) {
 +    *(hdr_pipeline_.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
 +        device, shaders::kHdrOutput, sizeof(shaders::kHdrOutput),
 +        apply_gamma_root_signature_.Get());
@@ -1335,10 +1335,18 @@ index ee5c81c..3eca59b 100644
    struct FXAAConstants {
      u32 size[2];
 diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
-index 594bbce..4432810 100644
+index 594bbce..053cf05 100644
 --- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
 +++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
-@@ -59,6 +59,7 @@ namespace rex::gpu::d3d12 {
+@@ -33,6 +33,7 @@
+ #include <rex/assert.h>
+ #include <rex/chrono.h>
+ #include <rex/platform/perf.h>
++#include "gpu/xenos/vulkan/hdr_output.h"
+ #include "gpu/xenos/d3d12/command_processor.h"
+ #include "gpu/xenos/d3d12/pipeline_cache.h"
+ #include "gpu/xenos/d3d12/render_target_cache.h"
+@@ -59,6 +60,7 @@ namespace rex::gpu::d3d12 {
  
  namespace shaders {
  #include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
@@ -1346,7 +1354,7 @@ index 594bbce..4432810 100644
  #include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
  #include "../shaders/bytecode/d3d12_5_1/continuous_quad_1cp_hs.h"
  #include "../shaders/bytecode/d3d12_5_1/continuous_quad_4cp_hs.h"
-@@ -844,6 +845,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
+@@ -844,6 +846,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
        modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
        modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
      }
@@ -1358,7 +1366,7 @@ index 594bbce..4432810 100644
    } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
      // The command processor computes the same mask after the modification.
      const draw_state::InterlockPixelShaderSpecialization specialization =
-@@ -860,7 +866,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
+@@ -860,7 +867,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
          modification.SetROVColorFormat(i, *specialization.color_formats[i]);
        }
      }
@@ -1367,7 +1375,7 @@ index 594bbce..4432810 100644
    }
  
    return modification;
-@@ -1021,6 +1027,37 @@ bool PipelineCache::ConfigurePipeline(
+@@ -1021,6 +1028,37 @@ bool PipelineCache::ConfigurePipeline(
    return true;
  }
  
@@ -1405,12 +1413,12 @@ index 594bbce..4432810 100644
  bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                              D3D12Shader::D3D12Translation& translation,
                                              IDxbcConverter* dxbc_converter, IDxcUtils* dxc_utils,
-@@ -1170,6 +1207,18 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
+@@ -1170,6 +1208,18 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
      shader.SetSamplerBindingLayoutUserUID(sampler_binding_layout_uid);
    }
  
 +  if (shader.GetUcodeDataHash() == kCompositeShader &&
-+      command_processor_.GetXenosSettings().hdr.Get()) {
++      gw2::hdr_drawn) {
 +    if (bindless_resources_used_ &&
 +        render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
 +        HasCompositeBindings(shader,
@@ -1424,7 +1432,7 @@ index 594bbce..4432810 100644
    const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
    if (command_processor_.GetD3D12Settings().dxbc_disasm_dxilconv.Get()) {
      translation.DisassembleDXBCAndDXIL(provider,
-@@ -2557,8 +2606,8 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
+@@ -2557,8 +2607,8 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
        REX_ASSERT_ALWAYS();
        return nullptr;
      }
@@ -1436,7 +1444,7 @@ index 594bbce..4432810 100644
      state_desc.PS.pShaderBytecode = depth_only_pixel_shader_.data();
      state_desc.PS.BytecodeLength = depth_only_pixel_shader_.size();
 diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/render_target_cache.cpp
-index 2deb8af..8252869 100644
+index 2deb8af..87c089e 100644
 --- a/src/gpu/xenos/d3d12/render_target_cache.cpp
 +++ b/src/gpu/xenos/d3d12/render_target_cache.cpp
 @@ -13,6 +13,7 @@
@@ -1447,16 +1455,24 @@ index 2deb8af..8252869 100644
  #include <cstdint>
  #include <cstring>
  #include <iterator>
-@@ -333,6 +334,8 @@ bool D3D12RenderTargetCache::Initialize() {
+@@ -22,6 +23,7 @@
+ #include <utility>
+ 
+ #include <rex/assert.h>
++#include "gpu/xenos/vulkan/hdr_output.h"
+ #include "gpu/xenos/d3d12/command_processor.h"
+ #include "gpu/xenos/d3d12/deferred_command_list.h"
+ #include "gpu/xenos/d3d12/render_target_cache.h"
+@@ -333,6 +335,8 @@ bool D3D12RenderTargetCache::Initialize() {
      gamma_render_target_as_unorm16_ =
          command_processor_.GetXenosSettings().gamma_render_target_as_unorm16.Get();
  
-+    hdr_ = command_processor_.GetXenosSettings().hdr.Get();
++    hdr_ = gw2::hdr_drawn;
 +
      depth_float24_round_ = command_processor_.GetXenosSettings().depth_float24_round.Get();
      depth_float24_convert_in_pixel_shader_ =
          command_processor_.GetXenosSettings().depth_float24_convert_in_pixel_shader.Get();
-@@ -1102,7 +1105,11 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
+@@ -1102,7 +1106,11 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
          resolve_info.GetCopyShader(GetDrawResolutionScaleX(), GetDrawResolutionScaleY(),
                                     copy_shader_constants, copy_group_count_x, copy_group_count_y);
      REX_ASSERT(copy_group_count_x && copy_group_count_y);
@@ -1469,7 +1485,7 @@ index 2deb8af..8252869 100644
        const draw_state::ResolveCopyShaderTraits& copy_shader_info =
            draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
        bool direct_resolved = false;
-@@ -1322,7 +1329,7 @@ DXGI_FORMAT D3D12RenderTargetCache::GetColorResourceDXGIFormat(
+@@ -1322,7 +1330,7 @@ DXGI_FORMAT D3D12RenderTargetCache::GetColorResourceDXGIFormat(
                                               : DXGI_FORMAT_R8G8B8A8_UNORM;
      case xenos::ColorRenderTargetFormat::k_2_10_10_10:
      case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
@@ -1478,7 +1494,7 @@ index 2deb8af..8252869 100644
      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
        return DXGI_FORMAT_R16G16B16A16_FLOAT;
-@@ -2611,6 +2618,7 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
+@@ -2611,6 +2619,7 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
          case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
            color_packed_in_r0x_and_r1x = true;
            for (u32 i = 0; i < 2; ++i) {
@@ -1486,7 +1502,7 @@ index 2deb8af..8252869 100644
              a.OpMAd(dxbc::Dest::R(i), dxbc::Src::R(i),
                      dxbc::Src::LF(1023.0f, 1023.0f, 1023.0f, 3.0f), dxbc::Src::LF(0.5f));
              a.OpFToU(dxbc::Dest::R(i), dxbc::Src::R(i));
-@@ -2776,6 +2784,7 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
+@@ -2776,6 +2785,7 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
          case xenos::ColorRenderTargetFormat::k_2_10_10_10:
          case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
            if (dest_is_stencil_bit) {
@@ -1494,7 +1510,7 @@ index 2deb8af..8252869 100644
              a.OpMAd(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX),
                      dxbc::Src::LF(1023.0f), dxbc::Src::LF(0.5f));
              a.OpFToU(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX));
-@@ -2786,6 +2795,7 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
+@@ -2786,6 +2796,7 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
              a.OpMov(dxbc::Dest::O(0), dxbc::Src::R(1));
            } else {
              color_packed_in_r1x = true;
@@ -1502,7 +1518,7 @@ index 2deb8af..8252869 100644
              a.OpMAd(dxbc::Dest::R(1), dxbc::Src::R(1),
                      dxbc::Src::LF(1023.0f, 1023.0f, 1023.0f, 3.0f), dxbc::Src::LF(0.5f));
              a.OpFToU(dxbc::Dest::R(1), dxbc::Src::R(1));
-@@ -4646,6 +4656,7 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(DumpPipelin
+@@ -4646,6 +4657,7 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(DumpPipelin
        case xenos::ColorRenderTargetFormat::k_2_10_10_10:
        case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
          if (!source_is_uint) {
@@ -1510,7 +1526,7 @@ index 2deb8af..8252869 100644
            a.OpMAd(dxbc::Dest::R(1), dxbc::Src::R(1), dxbc::Src::LF(1023.0f, 1023.0f, 1023.0f, 3.0f),
                    dxbc::Src::LF(0.5f));
            a.OpFToU(dxbc::Dest::R(1), dxbc::Src::R(1));
-@@ -4769,13 +4780,83 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDirectResolvePipeline(
+@@ -4769,13 +4781,83 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDirectResolvePipeline(
    return pipeline;
  }
  
@@ -1656,10 +1672,18 @@ index c0a7e52..5958f09 100644
  
    D3D12Shader(xenos::ShaderType shader_type, u64 ucode_data_hash, const u32* ucode_dwords,
 diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
-index 002ab7b..d9864a9 100644
+index 002ab7b..c78a1c8 100644
 --- a/src/gpu/xenos/d3d12/texture_cache.cpp
 +++ b/src/gpu/xenos/d3d12/texture_cache.cpp
-@@ -34,6 +34,9 @@
+@@ -19,6 +19,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/platform/perf.h>
++#include "gpu/xenos/vulkan/hdr_output.h"
+ #include "gpu/xenos/d3d12/command_processor.h"
+ #include "gpu/xenos/d3d12/shared_memory.h"
+ #include "gpu/xenos/d3d12/texture_cache.h"
+@@ -34,6 +35,9 @@
  namespace rex::gpu::d3d12 {
  
  namespace shaders {
@@ -1669,11 +1693,11 @@ index 002ab7b..d9864a9 100644
  #include "../shaders/bytecode/d3d12_5_1/texture_load_128bpb_cs.h"
  #include "../shaders/bytecode/d3d12_5_1/texture_load_128bpb_scaled_cs.h"
  #include "../shaders/bytecode/d3d12_5_1/texture_load_16bpb_cs.h"
-@@ -422,6 +425,28 @@ bool D3D12TextureCache::Initialize() {
+@@ -422,6 +426,28 @@ bool D3D12TextureCache::Initialize() {
                  "signature");
    }
  
-+  hdr_ = GetXenosSettings().hdr.Get();
++  hdr_ = gw2::hdr_drawn;
 +  if (hdr_) {
 +    for (auto& pipeline : resolve_into_pipelines_) {
 +      *(pipeline.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
@@ -1698,7 +1722,7 @@ index 002ab7b..d9864a9 100644
    D3D12_SHADER_BYTECODE load_shader_code[kLoadShaderCount] = {};
    load_shader_code[kLoadShaderIndex8bpb] =
        D3D12_SHADER_BYTECODE{shaders::kTextureLoad8BPBCS, sizeof(shaders::kTextureLoad8BPBCS)};
-@@ -1302,7 +1327,8 @@ ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW
+@@ -1302,7 +1328,8 @@ ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW
    command_processor_.PushTransitionBarrier(
        texture_resource, texture->SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1708,7 +1732,7 @@ index 002ab7b..d9864a9 100644
    srv_desc_out.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
    srv_desc_out.Shader4ComponentMapping =
        GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(key)) |
-@@ -1455,6 +1481,14 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
+@@ -1455,6 +1482,14 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
    // Untiling goes through a buffer rather than unordered access, as copying is infrequent.
    desc.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -1723,7 +1747,7 @@ index 002ab7b..d9864a9 100644
    const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
    ID3D12Device* device = provider.GetDevice();
    D3D12_RESOURCE_STATES resource_state = D3D12_RESOURCE_STATE_COPY_DEST;
-@@ -1464,7 +1498,130 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
+@@ -1464,7 +1499,130 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
                                               resource_state, nullptr, IID_PPV_ARGS(&resource)))) {
      return nullptr;
    }
@@ -1855,7 +1879,7 @@ index 002ab7b..d9864a9 100644
  }
  
  bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
-@@ -1742,10 +1899,13 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
+@@ -1742,10 +1900,13 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
  
    d3d12_texture.MarkAsUsed();
  
@@ -1873,7 +1897,7 @@ index 002ab7b..d9864a9 100644
    command_processor_.PushTransitionBarrier(copy_buffer, copy_buffer_state,
                                             D3D12_RESOURCE_STATE_COPY_SOURCE);
    copy_buffer_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
-@@ -1793,6 +1953,32 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
+@@ -1793,6 +1954,32 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
  
    command_processor_.ReleaseScratchGPUBuffer(copy_buffer, copy_buffer_state);
  
@@ -1906,7 +1930,7 @@ index 002ab7b..d9864a9 100644
    return true;
  }
  
-@@ -1919,7 +2105,9 @@ u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
+@@ -1919,7 +2106,9 @@ u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
      return UINT32_MAX;
    }
    xenos::TextureFormat format = texture_key.format;

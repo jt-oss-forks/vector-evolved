@@ -301,7 +301,7 @@ index a255c1e..e0c56a4 100644
    Shader* active_vertex_shader_ = nullptr;
    Shader* active_pixel_shader_ = nullptr;
 diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
-index bbe01cf..8020c6b 100644
+index bbe01cf..20db48c 100644
 --- a/src/gpu/xenos/host/presenter.cpp
 +++ b/src/gpu/xenos/host/presenter.cpp
 @@ -12,6 +12,7 @@
@@ -312,7 +312,7 @@ index bbe01cf..8020c6b 100644
  #include <utility>
  
  #include <rex/assert.h>
-@@ -37,8 +38,20 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfig(const rex::gpu::XenosSettings
+@@ -37,8 +38,27 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfig(const rex::gpu::XenosSettings
    return config;
  }
  
@@ -330,10 +330,17 @@ index bbe01cf..8020c6b 100644
 +  return hdr_state;
 +}
 +
++#if defined(_WIN32)
++// 1 when a display shows HDR now, whatever the title is drawn with.
++extern "C" __declspec(dllexport) int gw2_hdr_shown() {
++  return gw2::AnyDisplayShowsHdr();
++}
++#endif
++
  namespace rex {
  namespace gpu {
  
-@@ -47,6 +60,55 @@ void Presenter::FatalErrorHostGPULossCallback([[maybe_unused]] bool is_responsib
+@@ -47,6 +67,61 @@ void Presenter::FatalErrorHostGPULossCallback([[maybe_unused]] bool is_responsib
    REXGPU_FATAL("Graphics device lost (probably due to an internal error)");
  }
  
@@ -341,7 +348,7 @@ index bbe01cf..8020c6b 100644
 +// On Linux only gamescope, the Steam Deck's Game Mode, is known to show scRGB with the right brightness.
 +bool HdrPossible() {
 +#if REX_PLATFORM_WIN32
-+  return true;
++  return gw2::AnyDisplayShowsHdr();
 +#else
 +  return std::getenv("GAMESCOPE_WAYLAND_DISPLAY") != nullptr;
 +#endif
@@ -352,7 +359,12 @@ index bbe01cf..8020c6b 100644
 +                     const XenosGraphicsDriverBase& driver)
 +    : host_gpu_loss_callback_(std::move(host_gpu_loss_callback)),
 +      driver_(driver),
-+      hdr_(static_cast<const XenosSettings&>(driver).hdr.Get() && HdrPossible()) {}
++      hdr_(static_cast<const XenosSettings&>(driver).hdr.Get() && HdrPossible()) {
++  gw2::hdr_drawn = IsHdr();
++  if (static_cast<const XenosSettings&>(driver).hdr.Get() && !IsHdr()) {
++    REXUI_INFO("HDR: no display shows it now, drawing a normal picture");
++  }
++}
 +
 +void Presenter::FindHdrDisplay([[maybe_unused]] const gpu::Surface& surface, bool hdr) {
 +  gw2::HdrDisplay display;
@@ -370,9 +382,10 @@ index bbe01cf..8020c6b 100644
 +               display.white_nits);
 +  }
 +  if (!hdr && !hdr_fixed_.load()) {
-+    hdr_.store(false, std::memory_order_relaxed);  // a normal picture then, not a dimmed one
++    hdr_.store(false, std::memory_order_relaxed), gw2::hdr_drawn = false;  // a normal picture then, not a dimmed one
 +  }
 +  hdr_state = !IsHdr() ? 0 : display.active ? 2 : 1;
++  hdr_known_.store(true);
 +  std::lock_guard<std::mutex> lock(hdr_display_mutex_);
 +  hdr_display_ = display;
 +}
@@ -390,7 +403,7 @@ index bbe01cf..8020c6b 100644
    REX_ASSERT(!is_executing_ui_drawers_);
  
 diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
-index b747426..5d176d4 100644
+index b747426..266c806 100644
 --- a/src/gpu/xenos/host/presenter.h
 +++ b/src/gpu/xenos/host/presenter.h
 @@ -51,6 +51,7 @@
@@ -401,7 +414,7 @@ index b747426..5d176d4 100644
  #include "gpu/xenos/xenos_export.h"
  
  namespace rex {
-@@ -119,6 +120,16 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+@@ -119,6 +120,20 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
  
    virtual ~Presenter();
  
@@ -409,6 +422,10 @@ index b747426..5d176d4 100644
 +  bool IsHdr() const { return hdr_.load(std::memory_order_relaxed); }
 +  /** From now on the title is drawn with what IsHdr() says, so it does not change any more. */
 +  bool FixHdr() {
++    // The window may still be getting ready, and only then it is known if it takes HDR. Without a window nobody waits long.
++    for (int i = 0; i < 200 && IsHdr() && !hdr_known_.load(); ++i) {
++      std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
 +    hdr_fixed_.store(true);
 +    return IsHdr();
 +  }
@@ -418,7 +435,7 @@ index b747426..5d176d4 100644
    bool Attach(gpu::IPresentationHost* host, gpu::Surface* surface) override {
      SetWindowSurfaceFromUIThread(host, surface);
      return surface_ != nullptr;
-@@ -272,8 +283,10 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+@@ -272,8 +287,10 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    };
  
    explicit Presenter(HostGPULossCallback host_gpu_loss_callback,
@@ -431,12 +448,13 @@ index b747426..5d176d4 100644
  
    /** Finishes the initialization shared by all drivers. */
    bool InitializeCommonSurfaceIndependent();
-@@ -507,6 +520,10 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+@@ -507,6 +524,11 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    HostGPULossCallback host_gpu_loss_callback_;
  
    const XenosGraphicsDriverBase& driver_;
 +  std::atomic<bool> hdr_;
 +  std::atomic<bool> hdr_fixed_{false};
++  std::atomic<bool> hdr_known_{false};  // a window has been connected
 +  mutable std::mutex hdr_display_mutex_;
 +  gw2::HdrDisplay hdr_display_;
  

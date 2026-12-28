@@ -394,7 +394,7 @@ void GameMenu::Monitor() {
 }
 
 // The size of the picture, up to the one of the display, and how much larger it is drawn before it is made smaller.
-// The renderer knows only the product, in quarters of 720p; Direct3D 12 takes whole steps.
+// The renderer knows only the product, in quarters of 720p (the emulation: whole steps of 720p).
 void GameMenu::Resolution() {
   constexpr int kQuarter = 180, kMostQuarters = 24;
   constexpr int kHeights[] = {720, 900, 1080, 1440, 1800, 2160, 2880, 4320};

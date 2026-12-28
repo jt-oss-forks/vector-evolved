@@ -1,6 +1,7 @@
 #pragma once
 // HDR output: the picture goes to the display as scRGB, linear light where 1.0 is 80 nits.
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 
 #if defined(_WIN32)
@@ -12,6 +13,9 @@
 #endif
 
 namespace gw2 {
+
+// If the game is drawn with HDR. Known once there is a presenter, and does not change to true later.
+inline std::atomic<bool> hdr_drawn{false};
 
 // What the display says about itself; 0 where it says nothing.
 struct HdrDisplay {
@@ -45,6 +49,22 @@ inline HdrConstants MakeHdrConstants(const HdrDisplay& display, float white_nits
 }
 
 #if defined(_WIN32)
+// If any display shows HDR now. Drawn for HDR but shown without it, all bright things lose their shape.
+inline bool AnyDisplayShowsHdr() {
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+  Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+  for (UINT a = 0; SUCCEEDED(factory->EnumAdapters1(a, adapter.ReleaseAndGetAddressOf())); ++a) {
+    Microsoft::WRL::ComPtr<IDXGIOutput> output;
+    for (UINT o = 0; SUCCEEDED(adapter->EnumOutputs(o, output.ReleaseAndGetAddressOf())); ++o) {
+      Microsoft::WRL::ComPtr<IDXGIOutput6> newer;
+      DXGI_OUTPUT_DESC1 desc;
+      if (SUCCEEDED(output.As(&newer)) && SUCCEEDED(newer->GetDesc1(&desc)) && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) return true;
+    }
+  }
+  return false;
+}
+
 // The display the window is on.
 inline HdrDisplay FindHdrDisplay(void* window) {
   HdrDisplay result;

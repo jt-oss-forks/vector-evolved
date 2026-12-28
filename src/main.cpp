@@ -437,7 +437,7 @@ class VectorEvolvedApp : public rex::app::TitleApp {
     auto& game = menu_->game();
     game.preparing = true, game.failed = false, game.progress = 0;
     if (work_.joinable()) work_.join();
-    work_ = std::thread([this, paths = CodePaths(), restart = menu_->NeedsRestart()] {  // a new process asks the server itself
+    work_ = std::thread([this, paths = CodePaths(), restart = menu_->NeedsRestart() || (hdr_ && gw2::picture::HdrSwitched())] {  // a new process asks the server itself
       std::string error;
       if (!gw2::LoadMadeGameCode(paths)) {
         REXLOG_INFO("Game code: making it from {}", GameCopy().string());

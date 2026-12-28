@@ -18,6 +18,9 @@ bool HdrPossible();
 void ToGame(float& x, float& y, float window_width, float window_height);
 // 0: the picture is drawn without HDR, 1: with it, but the display does not show it now, 2: with it.
 int HdrState();
+// With HDR on in the settings: a display was switched to HDR, or away from it, since the graphics started. They keep to
+// what they found then, so only a new process draws the right picture.
+bool HdrSwitched();
 // "16:9", "21:9" and so on, before the game starts. Returns the shape of the picture for the presenter, as "W:H": the
 // width follows the shape in steps of 16 pixels, the height is always 720.
 std::string SetShape(std::string_view shape);

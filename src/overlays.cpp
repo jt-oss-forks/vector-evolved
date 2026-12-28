@@ -8,9 +8,11 @@
 #include <deque>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include <imgui.h>
 
+#include <rex/gpu/graphics_system.h>
 #include <rex/ui/ui_system.h>
 
 #include "menu_ui.h"
@@ -128,13 +130,18 @@ class FrameRate final : public rex::ui::DialogBase {
   }
 
  private:
-  // One small line close to the corner, with whether the picture is shown in HDR.
+  // One small line close to the corner, with the graphics API where there is a choice and whether the picture is shown in HDR.
   void DrawRate(const ImGuiIO& io) const {
     const float unit = std::min(io.DisplaySize.x / 1280.0f, io.DisplaySize.y / 720.0f), size = 12 * unit, pad = 7 * unit, gap = 8 * unit;
     const auto width = [&](const char* text) { return font_->CalcTextSizeA(size, 1e9f, 0.0f, text).x; };
     const bool hdr = picture::HdrState() == 2;
-    const std::pair<const char*, ImU32> parts[] = {{text_, menu::color::kText}, {time_, menu::color::kDim}, {hdr ? "HDR" : "SDR", hdr ? menu::color::kAccent : menu::color::kDim}};
-    float all = 2 * pad + 2 * gap;
+    std::vector<std::pair<const char*, ImU32>> parts = {{text_, menu::color::kText}, {time_, menu::color::kDim}};
+#ifdef _WIN32
+    static const std::string driver = REX_GRAPHICS() ? REX_GRAPHICS()->GetDriverName() : "";  // the one in use, also when the setting is automatic
+    if (!driver.empty()) parts.emplace_back(driver == "d3d12" ? "D3D12" : "Vulkan", menu::color::kDim);
+#endif
+    parts.emplace_back(hdr ? "HDR" : "SDR", hdr ? menu::color::kAccent : menu::color::kDim);
+    float all = 2 * pad + float(parts.size() - 1) * gap;
     for (const auto& [text, shade] : parts) all += width(text);
     ImVec2 at(io.DisplaySize.x - 6 * unit - all, 4 * unit);
     ImDrawList& draw = *ImGui::GetForegroundDrawList();

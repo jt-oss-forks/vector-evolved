@@ -135,6 +135,8 @@ REX_HOOK_RAW(sub_820A1B18) {
   static std::atomic<WaitForWrite> found{nullptr};
   __imp__sub_820A1B18(ctx, base);
   if (ctx.r3.u32 != 1) return;
+  // While the program closes, the driver may never write again.
+  if (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) throw rex::ThreadStop{};
   WaitForWrite wait = found.load(std::memory_order_acquire);
   if (!wait) {
     wait = FindWaitForWrite();

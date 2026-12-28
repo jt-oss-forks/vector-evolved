@@ -113,6 +113,17 @@ int HdrState() {
   return 0;
 }
 
+bool HdrSwitched() {
+#if defined(_WIN32)
+  for (const wchar_t* name : {L"rexgpu-xenos-vulkan.dll", L"rexgpu-xenos-d3d12.dll"}) {
+    const HMODULE driver = GetModuleHandleW(name);
+    const auto shown = driver ? reinterpret_cast<int (*)()>(reinterpret_cast<void*>(GetProcAddress(driver, "gw2_hdr_shown"))) : nullptr;
+    if (shown) return (shown() != 0) != (HdrState() != 0);
+  }
+#endif
+  return false;
+}
+
 void Draw(PPCContext& ctx, uint8_t* base) {
   // The strength of the three glows: behind everything, of what is in front, of the map's light.
   constexpr std::array<uint32_t, 3> kStrengths = {0x821B3A30, 0x821B3A64, 0x821B3D94};

@@ -157,7 +157,7 @@ void FinishBoardRequests(PPCContext& ctx, uint8_t* base) {
 }
 }  // namespace
 
-// The main loop. It never returns.
+// The main loop. It never returns, but ends with an exception when the program closes.
 REX_HOOK_RAW(sub_82037E00) {
   ctx.r1.u32 -= 96;
   sub_82037C20(ctx, base);  // start-up
@@ -167,6 +167,7 @@ REX_HOOK_RAW(sub_82037E00) {
   gw2::MotionSmoothing smoothing;
   for (;;) {
     pacer.Wait();
+    if (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) throw rex::ThreadStop{};  // the program closes
     const auto plan = clock.Next();
     for (int i = 0; i < plan.steps; ++i) {
       smoothing.BeforeStep(base);
