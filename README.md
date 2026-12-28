@@ -54,7 +54,7 @@
 
 ### Picture
 
-- **Its own Vulkan renderer.** The game is drawn directly instead of emulating the graphics chip of the console, up to your display's resolution. Supersampling makes the edges smoother still.
+- **Its own renderer, for Vulkan and Direct3D 12.** The game is drawn directly instead of emulating the graphics chip of the console, up to your display's resolution. Supersampling makes the edges smoother still.
 - **Your display's frame rate.** 90, 144 or 280 fps look smooth, while the game itself always runs at its original speed.
 - **HDR** on Windows and in the Game Mode of the Steam Deck, on a display with HDR: the neon light of the game goes brighter than white.
 - **Wide screens.** 21:9 and 32:9 show more at the sides, without stretching.
