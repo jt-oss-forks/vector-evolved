@@ -21,6 +21,10 @@ The development build plays offline by default. The stock release updater is dis
 
 Backups live under `Setup\Deployments` beside the install folder. The first backup contains the original program. Restoring creates another backup. Back up `user_data` separately for player progress.
 
+## Experiment with FTLC
+
+Run `.\build-ftlc.ps1 -Prepare` after the normal build, then `.\build-ftlc.ps1 -Fast -Launch` for changes to frame scheduling or motion smoothing. This builds a test executable beside a Clang host DLL, with its own settings and saves. See the [FTLC guide](ftlc/README.md) for the compiler split, benchmark commands and full-host port diagnostics.
+
 ## Bring in upstream changes
 
 `origin` is the organisation fork. `upstream` is the original project. Commit your work on `custom` before a trial. Normal `git pull` follows the fork.

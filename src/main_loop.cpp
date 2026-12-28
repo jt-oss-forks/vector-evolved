@@ -18,16 +18,17 @@
 #include "game_functions.h"
 #include "frame_limiter.h"
 #include "guest_memory.h"
-#include "motion_smoothing.h"
+#include "frame_cycle.h"
+#ifdef VE_FTLC_HOST
+#include "ftlc/dispatch.h"
+#endif
 #include "overlays.h"
 #include "picture.h"
 
 namespace gw2 {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr auto kStep = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / 60.0));
 constexpr int kMostBoardRequests = 8;    // that one page of a leaderboard makes, one after the other
-constexpr int kMostStepsPerPicture = 4;  // a slower machine than this slows the game down
 
 std::atomic<double> g_picture_rate{60.0};
 std::atomic<bool> g_own_pace{false};
@@ -38,39 +39,6 @@ int Number(const char* name) {
   const char* text = std::getenv(name);
   return text ? std::clamp(std::atoi(text), 0, 16) : 0;
 }
-
-// Decides how many steps come before the next picture and where between two steps that picture lies.
-class StepClock {
- public:
-  struct Plan {
-    int steps = 1;
-    float blend = 1.0f;  // 0: the step before the last one, 1: the last one
-  };
-  Plan Next() {
-    // Tests: a fixed number of pictures per step or steps per picture shows that drawing leaves the game state alone.
-    static const int pictures = Number("GW2_TEST_PICTURES_PER_STEP"), steps = Number("GW2_TEST_STEPS_PER_PICTURE");
-    if (steps > 1) return {steps, 1.0f};
-    if (pictures > 1) {
-      picture_ = (picture_ + 1) % pictures;
-      return {picture_ == 0 ? 1 : 0, float(picture_ + 1) / float(pictures)};
-    }
-    // A replay check runs as fast as it can. At 60 pictures per second the present paces the steps.
-    static const bool verifying = [] { const char* t = std::getenv("GW2_REPLAY_VERIFY"); return t && *t; }();
-    if (verifying || std::abs(g_picture_rate - 60.0) < 1.0) return due_ = {}, Plan{};
-
-    const auto now = Clock::now();
-    if (due_ == Clock::time_point{} || now - due_ > kStep * kMostStepsPerPicture) due_ = now;
-    Plan plan{0, 1.0f};
-    while (now >= due_) due_ += kStep, ++plan.steps;
-    const float left = std::chrono::duration<float>(due_ - now) / std::chrono::duration<float>(kStep);
-    plan.blend = std::clamp(1.0f - left, 0.0f, 1.0f);
-    return plan;
-  }
-
- private:
-  Clock::time_point due_{};
-  int picture_ = -1;
-};
 
 // Waits until the next picture is due. The wait comes before the pads are read, so a picture shows the newest input.
 class Pacer {
@@ -161,38 +129,42 @@ void FinishBoardRequests(PPCContext& ctx, uint8_t* base) {
 REX_HOOK_RAW(sub_82037E00) {
   ctx.r1.u32 -= 96;
   sub_82037C20(ctx, base);  // start-up
-  gw2::StepClock clock;
+  gw2::FrameCycle cycle;
+  const int pictures = gw2::Number("GW2_TEST_PICTURES_PER_STEP"), steps = gw2::Number("GW2_TEST_STEPS_PER_PICTURE");
+  const char* verify = std::getenv("GW2_REPLAY_VERIFY");
+  const bool verifying = verify && *verify;
   gw2::Pacer pacer;
   gw2::RateLog log;
-  gw2::MotionSmoothing smoothing;
   for (;;) {
     pacer.Wait();
     if (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) throw rex::ThreadStop{};  // the program closes
-    const auto plan = clock.Next();
-    for (int i = 0; i < plan.steps; ++i) {
-      smoothing.BeforeStep(base);
-      sub_8212DFE8(ctx, base);  // finished file requests
-      if (ctx.r3.u32 & 0xFF) sub_82031E80(ctx, base);
-      ctx.r3.u64 = 0x8219D3D4;  // the pads
-      sub_82038300(ctx, base);
-      sub_82068CF8(ctx, base);
-      sub_8207E3D0(ctx, base);  // system notifications
-      sub_820812E8(ctx, base);
-      sub_82089DF8(ctx, base);
-      sub_82033E18(ctx, base);  // the flow of menus and rounds
-      sub_820366A0(ctx, base);  // the simulation
-      sub_8207A0A8(ctx, base);  // the sound
-    }
-    FinishBoardRequests(ctx, base);
-    smoothing.Place(base, plan.blend);
-    sub_8205E670(ctx, base);
-    gw2::picture::Draw(ctx, base);
-    gw2::CountPicture();
-    static const bool crash = std::getenv("GW2_TEST_CRASH");  // tests: what the log says about it
-    if (crash) *reinterpret_cast<volatile int*>(8) = 1;
-    const size_t moved = smoothing.Changed();
-    smoothing.Restore(base);
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(gw2::Clock::now().time_since_epoch());
+    const gw2::FrameTime time{now.count(), pictures, steps, verifying || std::abs(gw2::g_picture_rate - 60.0) < 1.0};
+    const auto result = cycle.RunPicture(base, time, [&](gw2::Phase phase) {
+      if (phase == gw2::Phase::Board) {
+        FinishBoardRequests(ctx, base);
+      } else if (phase == gw2::Phase::Draw) {
+        sub_8205E670(ctx, base);
+        gw2::picture::Draw(ctx, base);
+        gw2::CountPicture();
+        static const bool crash = std::getenv("GW2_TEST_CRASH");
+        if (crash) *reinterpret_cast<volatile int*>(8) = 1;
+      } else {
+        sub_8212DFE8(ctx, base);  // finished file requests
+        if (ctx.r3.u32 & 0xFF) sub_82031E80(ctx, base);
+        ctx.r3.u64 = 0x8219D3D4;  // the pads
+        sub_82038300(ctx, base);
+        sub_82068CF8(ctx, base);
+        sub_8207E3D0(ctx, base);  // system notifications
+        sub_820812E8(ctx, base);
+        sub_82089DF8(ctx, base);
+        sub_82033E18(ctx, base);  // the flow of menus and rounds
+        sub_820366A0(ctx, base);  // the simulation
+        sub_8207A0A8(ctx, base);  // the sound
+      }
+      return true;
+    });
     sub_8205E8A8(ctx, base);  // presents
-    log.Count(plan.steps, moved);
+    log.Count(result.steps, result.moved);
   }
 }
